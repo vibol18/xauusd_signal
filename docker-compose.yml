@@ -1,0 +1,162 @@
+name: goldsignal
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: goldsignal-redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --maxmemory
+      - 512mb
+      - --maxmemory-policy
+      - noeviction
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  python-ai:
+    build:
+      context: ./backend/ai
+      dockerfile: Dockerfile
+      args:
+        INSTALL_TORCH: ${INSTALL_TORCH:-false}
+    container_name: goldsignal-ai
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      MODEL_DIR: /app/models
+      PYTHONUNBUFFERED: "1"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      redis:
+        condition: service_healthy
+    ports:
+      - "${AI_PORT:-8000}:8000"
+    volumes:
+      - ai_models:/app/models
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/health',timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  go-backend:
+    build:
+      context: ./backend/go
+      dockerfile: Dockerfile
+    container_name: goldsignal-backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      AI_SERVICE_URL: http://python-ai:8000
+      HTTP_ADDR: :8080
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      redis:
+        condition: service_healthy
+      python-ai:
+        condition: service_healthy
+    ports:
+      - "${BACKEND_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: goldsignal-frontend
+    restart: unless-stopped
+    depends_on:
+      go-backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    container_name: goldsignal-prometheus
+    restart: unless-stopped
+    profiles: ["monitoring"]
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=30d
+    depends_on:
+      - go-backend
+      - python-ai
+
+  grafana:
+    image: grafana/grafana:11.5.0
+    container_name: goldsignal-grafana
+    restart: unless-stopped
+    profiles: ["monitoring"]
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "3001:3000"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+
+volumes:
+  redis_data:
+  ai_models:
+  prometheus_data:
+  grafana_data:
+
+  test_data:
+
+test:
+    build:
+      context: ./backend/go
+      dockerfile: Dockerfile.test
+    container_name: goldsignal-test
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./backend/go:/src:ro
+      - ./backend/ai:/app:ro
+      - test_data:/data
+    working_dir: /src
+    depends_on:
+      redis:
+        condition: service_healthy
+      python-ai:
+        condition: service_healthy
+

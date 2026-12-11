@@ -1,0 +1,86 @@
+[
+  {
+    "time": 1796137200,
+    "currency": "USD",
+    "impact": "high",
+    "title": "ISM Manufacturing PMI",
+    "country": "United States"
+  },
+  {
+    "time": 1796137200,
+    "currency": "USD",
+    "impact": "high",
+    "title": "JOLTS Job Openings",
+    "country": "United States"
+  },
+  {
+    "time": 1796137200,
+    "currency": "USD",
+    "impact": "medium",
+    "title": "FOMC Member Bowman Speaks",
+    "country": "United States"
+  },
+  {
+    "time": 1796217300,
+    "currency": "USD",
+    "impact": "high",
+    "title": "ADP Non-Farm Employment Change",
+    "country": "United States"
+  },
+  {
+    "time": 1796304600,
+    "currency": "USD",
+    "impact": "medium",
+    "title": "Initial Jobless Claims",
+    "country": "United States"
+  },
+  {
+    "time": 1796310000,
+    "currency": "USD",
+    "impact": "high",
+    "title": "ISM Services PMI",
+    "country": "United States"
+  },
+  {
+    "time": 1796391000,
+    "currency": "USD",
+    "impact": "high",
+    "title": "Nonfarm Payrolls (NFP)",
+    "country": "United States"
+  },
+  {
+    "time": 1796391000,
+    "currency": "USD",
+    "impact": "high",
+    "title": "Unemployment Rate",
+    "country": "United States"
+  },
+  {
+    "time": 1796391000,
+    "currency": "USD",
+    "impact": "high",
+    "title": "Average Hourly Earnings",
+    "country": "United States"
+  },
+  {
+    "time": 1796396400,
+    "currency": "USD",
+    "impact": "medium",
+    "title": "Prelim UoM Consumer Sentiment",
+    "country": "United States"
+  },
+  {
+    "time": 1796842800,
+    "currency": "USD",
+    "impact": "high",
+    "title": "FOMC Statement & Projections",
+    "country": "United States"
+  },
+  {
+    "time": 1796909400,
+    "currency": "USD",
+    "impact": "high",
+    "title": "CPI (November)",
+    "country": "United States"
+  }
+]

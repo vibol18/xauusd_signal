@@ -1,0 +1,48 @@
+{
+  "uid": "xau-overview",
+  "title": "XAU Signals — Overview",
+  "tags": ["xau", "trading"],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Ticks / sec",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [{ "expr": "rate(xau_ticks_total[1m])", "legendFormat": "ticks" }],
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] }
+    },
+    {
+      "id": 2,
+      "title": "Analysis latency (p95, ms)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [{ "expr": "histogram_quantile(0.95, sum(rate(xau_analysis_latency_ms_bucket[5m])) by (le))", "legendFormat": "p95" }],
+      "fieldConfig": { "defaults": { "unit": "ms" }, "overrides": [] }
+    },
+    {
+      "id": 3,
+      "title": "Signals by direction",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [{ "expr": "sum by (direction) (rate(xau_signals_total[5m]))", "legendFormat": "{{direction}}" }]
+    },
+    {
+      "id": 4,
+      "title": "WebSocket clients",
+      "type": "stat",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [{ "expr": "xau_ws_clients", "legendFormat": "clients" }]
+    },
+    {
+      "id": 5,
+      "title": "Alert deliveries by channel/status",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 16 },
+      "targets": [{ "expr": "sum by (channel,status) (rate(xau_alert_deliveries_total[5m]))", "legendFormat": "{{channel}} / {{status}}" }]
+    }
+  ]
+}

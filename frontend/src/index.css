@@ -1,0 +1,109 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --c-bg: 11 14 20;
+  --c-panel: 17 22 31;
+  --c-elevated: 24 30 42;
+  --c-line: 43 52 70;
+  --c-fg: 232 236 245;
+  --c-muted: 143 154 174;
+  --c-gold: 212 166 74;
+  --c-bull: 22 199 132;
+  --c-bear: 234 57 67;
+  --c-warn: 245 165 36;
+  --c-info: 91 156 248;
+}
+
+html.light {
+  color-scheme: light;
+  --c-bg: 246 247 250;
+  --c-panel: 255 255 255;
+  --c-elevated: 238 241 246;
+  --c-line: 210 216 227;
+  --c-fg: 22 28 40;
+  --c-muted: 96 106 124;
+  --c-gold: 158 112 27;
+  --c-bull: 12 150 96;
+  --c-bear: 204 39 50;
+  --c-warn: 176 104 6;
+  --c-info: 41 101 204;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    @apply bg-bg text-fg antialiased;
+    margin: 0;
+    min-height: 100vh;
+    font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'tnum';
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--c-line)) transparent;
+  }
+
+  ::selection {
+    background: rgb(var(--c-gold) / 0.3);
+    color: rgb(var(--c-fg));
+  }
+
+  :focus-visible {
+    outline: 2px solid rgb(var(--c-gold) / 0.7);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .panel {
+    @apply rounded-2xl border border-line bg-panel shadow-panel;
+  }
+
+  .thin-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--c-line)) transparent;
+  }
+
+  .thin-scrollbar::-webkit-scrollbar,
+  *::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  .thin-scrollbar::-webkit-scrollbar-track,
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .thin-scrollbar::-webkit-scrollbar-thumb,
+  *::-webkit-scrollbar-thumb {
+    background: rgb(var(--c-line));
+    border-radius: 999px;
+  }
+
+  .thin-scrollbar::-webkit-scrollbar-thumb:hover,
+  *::-webkit-scrollbar-thumb:hover {
+    background: rgb(var(--c-muted) / 0.65);
+  }
+}
+
+/* Lightweight Charts renders its own canvas; keep it crisp on theme changes. */
+.tv-chart canvas {
+  display: block;
+}
+
+input[type='range'] {
+  cursor: pointer;
+}
+
+pre {
+  tab-size: 2;
+}

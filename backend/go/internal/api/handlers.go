@@ -1,0 +1,306 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/xau-signals/go-backend/internal/auth"
+	"github.com/xau-signals/go-backend/internal/models"
+)
+
+type server struct{ deps Deps }
+
+func (s *server) queryInt(c *gin.Context, key string, fallback, max int) int {
+	raw := c.Query(key)
+	if raw == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return fallback
+	}
+	if n > max {
+		return max
+	}
+	return n
+}
+
+func (s *server) dbContext(c *gin.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(c.Request.Context(), 5*time.Second)
+}
+
+// GET /api/v1/candles
+func (s *server) candles(c *gin.Context) {
+	tf := strings.ToUpper(strings.TrimSpace(c.Query("timeframe")))
+	if tf == "" {
+		tf = models.TFM15
+	}
+	if !models.ValidTimeframe(tf) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported timeframe"})
+		return
+	}
+	symbol := strings.TrimSpace(c.Query("symbol"))
+	if symbol == "" {
+		symbol = s.deps.Config.Symbol
+	}
+	ctx, cancel := s.dbContext(c)
+	defer cancel()
+	limit := s.queryInt(c, "limit", 200, 5000)
+	candles, err := s.deps.DB.GetCandles(ctx, symbol, tf, limit)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "candle lookup failed"})
+		return
+	}
+	c.JSON(http.StatusOK, candles)
+}
+
+// GET /api/v1/signals
+func (s *server) signals(c *gin.Context) {
+	ctx, cancel := s.dbContext(c)
+	defer cancel()
+	status := strings.ToUpper(strings.TrimSpace(c.Query("status")))
+	if status != "" {
+		switch status {
+		case models.StatusOpen, models.StatusTP1, models.StatusTP2, models.StatusTP3,
+			models.StatusClosed, models.StatusSL, models.StatusExpired:
+		default:
+			c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported status"})
+			return
+		}
+	}
+	signals, err := s.deps.DB.ListSignals(ctx, s.queryInt(c, "limit", 50, 500), status)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "signal lookup failed"})
+		return
+	}
+	c.JSON(http.StatusOK, signals)
+}
+
+// GET /api/v1/no-trade
+func (s *server) noTrade(c *gin.Context) {
+	ctx, cancel := s.dbContext(c)
+	defer cancel()
+	items, err := s.deps.DB.ListNoTrade(ctx, s.queryInt(c, "limit", 20, 500))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "no-trade lookup failed"})
+		return
+	}
+	c.JSON(http.StatusOK, items)
+}
+
+// GET /api/v1/recommendation?timeframe=M15
+// Current BUY/SELL/HOLD chart stance per timeframe, derived from the AI engine.
+func (s *server) recommendation(c *gin.Context) {
+	if s.deps.Engine == nil {
+		c.JSON(http.StatusOK, gin.H{"recommendations": []any{}})
+		return
+	}
+	if tf := strings.ToUpper(strings.TrimSpace(c.Query("timeframe"))); tf != "" {
+		rec, ok := s.deps.Engine.Recommendation(tf)
+		if !ok {
+			c.JSON(http.StatusNotFound, gin.H{"error": "no recommendation for timeframe yet"})
+			return
+		}
+		c.JSON(http.StatusOK, rec)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"recommendations": s.deps.Engine.Recommendations()})
+}
+
+// GET /api/v1/stats
+func (s *server) stats(c *gin.Context) {
+	ctx, cancel := s.dbContext(c)
+	defer cancel()
+	stats, err := s.deps.DB.GetStats(ctx)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "stats lookup failed"})
+		return
+	}
+	c.JSON(http.StatusOK, stats)
+}
+
+// GET /api/v1/calendar
+func (s *server) calendar(c *gin.Context) {
+	ctx, cancel := s.dbContext(c)
+	defer cancel()
+	events, err := s.deps.DB.ListEvents(ctx, s.queryInt(c, "limit", 100, 500))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "calendar lookup failed"})
+		return
+	}
+	c.JSON(http.StatusOK, events)
+}
+
+// GET /api/v1/settings — public thresholds consumed by the dashboard.
+func (s *server) settings(c *gin.Context) {
+	cfg := s.deps.Config
+	providerName := s.deps.ProviderName
+	if s.deps.ProviderNameFn != nil {
+		if active := s.deps.ProviderNameFn(); active != "" {
+			providerName = active
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"symbol":                cfg.Symbol,
+		"timeframes":            cfg.Timeframes,
+		"marketDataProvider":    providerName,
+		"minConfluence":         cfg.SignalMinConfluence,
+		"minMlConfidence":       cfg.SignalMinMLConfidence,
+		"newsBlockMinutes":      cfg.NewsBlockMinutes,
+		"signalMinConfluence":   cfg.SignalMinConfluence,
+		"signalMinMlConfidence": cfg.SignalMinMLConfidence,
+		"llmNewsSentiment":      cfg.EnableLLMNewsSentiment,
+	})
+}
+
+// POST /api/v1/auth/login
+func (s *server) login(c *gin.Context) {
+	var req struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+	if req.Email == "" || req.Password == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "email and password are required"})
+		return
+	}
+	email := auth.NormalizeEmail(req.Email)
+	ok, err := s.deps.Auth.Authenticate(c.Request.Context(), email, req.Password)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "authentication unavailable"})
+		return
+	}
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid credentials"})
+		return
+	}
+	role := "viewer"
+	if strings.EqualFold(email, s.deps.Config.DashboardUser) {
+		role = "admin"
+	}
+	token, expires, err := s.deps.Auth.Issue(email, role)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "token issuance failed"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"token": token, "expiresAt": expires.UTC().Format(time.RFC3339)})
+}
+
+// POST /api/v1/auth/register — creates a viewer account and signs it in.
+func (s *server) register(c *gin.Context) {
+	var req struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+	if err := s.deps.Auth.Register(c.Request.Context(), req.Email, req.Password); err != nil {
+		status := http.StatusInternalServerError
+		message := "registration unavailable"
+		switch {
+		case errors.Is(err, auth.ErrSignupDisabled):
+			status, message = http.StatusForbidden, "signup is disabled"
+		case errors.Is(err, auth.ErrEmailExists):
+			status, message = http.StatusConflict, "email already registered"
+		case errors.Is(err, auth.ErrInvalidEmail), errors.Is(err, auth.ErrInvalidPassword):
+			status, message = http.StatusBadRequest, err.Error()
+		}
+		c.JSON(status, gin.H{"error": message})
+		return
+	}
+	email := auth.NormalizeEmail(req.Email)
+	token, expires, err := s.deps.Auth.Issue(email, "viewer")
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "token issuance failed"})
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{
+		"token": token, "expiresAt": expires.UTC().Format(time.RFC3339),
+		"user": gin.H{"email": email, "role": "viewer"},
+	})
+}
+
+// POST /api/v1/auth/hash — JWT protected development helper.
+func (s *server) hash(c *gin.Context) {
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.Password == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "password is required"})
+		return
+	}
+	hash, err := auth.HashPassword(req.Password)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "hashing failed"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"hash": hash})
+}
+
+// POST /api/v1/backtest — thin proxy to the Python AI service so the browser
+// only ever talks to the Go origin.
+func (s *server) backtest(c *gin.Context) {
+	var req map[string]any
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+	body, err := json.Marshal(req)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 120*time.Second)
+	defer cancel()
+	upstream, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		s.deps.Config.ServerURL()+"/backtest", bytes.NewReader(body))
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "backtest request failed"})
+		return
+	}
+	upstream.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(upstream)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "analysis service unavailable"})
+		return
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": "analysis response unreadable"})
+		return
+	}
+	c.Data(resp.StatusCode, "application/json", data)
+}
+
+// POST /api/v1/push-subscribe — stores a browser Web Push subscription.
+func (s *server) pushSubscribe(c *gin.Context) {
+	var req struct {
+		Endpoint string            `json:"endpoint"`
+		Keys     map[string]string `json:"keys"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.Endpoint == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "endpoint and keys are required"})
+		return
+	}
+	ctx, cancel := s.dbContext(c)
+	defer cancel()
+	if err := s.deps.DB.SavePushSubscription(ctx, req.Endpoint, req.Keys["p256dh"], req.Keys["auth"]); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "subscription could not be saved"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "subscribed"})
+}
