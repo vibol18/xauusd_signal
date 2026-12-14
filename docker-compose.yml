@@ -134,20 +134,13 @@ services:
     depends_on:
       - prometheus
 
-volumes:
-  redis_data:
-  ai_models:
-  prometheus_data:
-  grafana_data:
-
-  test_data:
-
-test:
+  test:
     build:
       context: ./backend/go
       dockerfile: Dockerfile.test
     container_name: goldsignal-test
-    restart: unless-stopped
+    profiles: ["test"]
+    restart: "no"
     env_file: .env
     volumes:
       - ./backend/go:/src:ro
@@ -160,3 +153,9 @@ test:
       python-ai:
         condition: service_healthy
 
+volumes:
+  redis_data:
+  ai_models:
+  prometheus_data:
+  grafana_data:
+  test_data:

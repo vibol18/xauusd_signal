@@ -18,6 +18,11 @@ and a React dashboard — deployable with one command.
 3. Click **Start All** in the launcher. It creates the `xau_signals` database and
    `xau` user in XAMPP MariaDB, then builds and starts the Docker services.
 
+> **Database note:** The current stack uses XAMPP MariaDB on the Windows host
+> (`127.0.0.1:3306`, DB `xau_signals`). Running a containerized MariaDB service
+> inside `docker-compose.yml` is a supported future option if you later want the
+> database managed inside Docker instead of XAMPP.
+
 Open **http://localhost:3000** (or click **Open Dashboard**). With no provider keys, the development stack uses the
 keyless `public` feed (Swissquote live quotes, Kraken PAXG history) and produces candles, analysis and signals.
 Add `TWELVE_DATA_API_KEY` and `OANDA_API_TOKEN`/`OANDA_ACCOUNT_ID` to `.env` for additional
