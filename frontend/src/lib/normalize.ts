@@ -348,6 +348,8 @@ export function normalizeSettings(value: unknown): PublicSettings {
     newsBlockMinutes: num(thresholds.newsBlockMinutes ?? thresholds.news_block_minutes, 30),
     timeframes: timeframes.length ? Array.from(new Set(timeframes)) : [...TIMEFRAMES],
   };
+  const version = str(root.version);
+  if (version) settings.version = version;
   if (vapid) settings.vapidPublicKey = vapid;
   return settings;
 }

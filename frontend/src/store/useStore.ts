@@ -408,7 +408,15 @@ export const useStore = create<AppState>((set, get) => ({
     } catch {
       /* no-op */
     }
-    set({ prefs });
+    set((state) => ({
+      prefs,
+      alertPreferences: {
+        ...state.alertPreferences,
+        enabledTimeframes: prefs.enabledTimeframes,
+        minConfidence: prefs.minConfidence,
+        channels: prefs.channels,
+      },
+    }));
   },
 
   setAlertPreferences: (prefs: AlertPreferencesExtended) => {
@@ -417,7 +425,14 @@ export const useStore = create<AppState>((set, get) => ({
     } catch {
       /* no-op */
     }
-    set({ alertPreferences: prefs });
+    set({
+      prefs: {
+        enabledTimeframes: prefs.enabledTimeframes,
+        minConfidence: prefs.minConfidence,
+        channels: prefs.channels,
+      },
+      alertPreferences: prefs,
+    });
   },
 
   toggleOverlay: (key) => set((state) => ({ overlays: { ...state.overlays, [key]: !state.overlays[key] } })),

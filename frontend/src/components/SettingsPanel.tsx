@@ -197,11 +197,11 @@ export function SettingsPanel() {
 
         <div className="mt-5">
           <div className="flex items-center justify-between text-xs">
-            <label htmlFor="min-confidence" className="font-medium text-fg">Minimum confidence</label>
+            <label htmlFor="level-min-confidence" className="font-medium text-fg">Minimum confidence</label>
             <span className="font-mono font-bold text-gold">{formatConfidence(alertPrefs.minConfidence)}</span>
           </div>
           <input
-            id="min-confidence"
+            id="level-min-confidence"
             type="range"
             min={40}
             max={95}

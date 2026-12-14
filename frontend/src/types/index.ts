@@ -165,6 +165,7 @@ export interface Stats {
 
 /** Public thresholds published by GET /api/v1/settings. */
 export interface PublicSettings {
+  version?: string;
   minConfluence: number;
   minMlConfidence: number;
   newsBlockMinutes: number;
