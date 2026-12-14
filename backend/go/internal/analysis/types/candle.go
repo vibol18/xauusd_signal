@@ -13,6 +13,6 @@ type AnalysisCandle struct {
 	Close     float64 `json:"close"`
 	Volume    float64 `json:"volume"`
 	Closed    bool    `json:"closed"`
-	Index     int     `json:"-"`, // internal index in candle array
-	Lookback  int     `json:"-"`, // how many candles this represents
+	Index     int     `json:"-"` // internal index in candle array
+	Lookback  int     `json:"-"` // how many candles this represents
 }

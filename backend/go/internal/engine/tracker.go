@@ -116,17 +116,6 @@ func (t *Tracker) OnCandle(ctx context.Context, c models.Candle) error {
 			t.transition(ctx, s, models.StatusSL, s.SL, time.Unix(c.Time, 0).UTC())
 			continue
 		}
-		// Check if price moved away from entry, invalidating the setup
-		if !s.IsBuy() && c.Close > s.Entry {
-			// SELL signal: price rose above entry, bearish setup invalidated
-			t.transition(ctx, s, models.StatusExpired, s.Entry, time.Unix(c.Time, 0).UTC())
-			continue
-		}
-		if s.IsBuy() && c.Close < s.Entry {
-			// BUY signal: price dropped below entry, bullish setup invalidated
-			t.transition(ctx, s, models.StatusExpired, s.Entry, time.Unix(c.Time, 0).UTC())
-			continue
-		}
 		tier := s.ReachedTP(c.Low, c.High)
 		current := tierOf(s.Status)
 		for stage := current + 1; stage <= tier; stage++ {

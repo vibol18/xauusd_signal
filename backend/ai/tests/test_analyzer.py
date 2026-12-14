@@ -118,7 +118,7 @@ def test_bullish_series_buy_bearish_series_sell(settings: Settings):
     assert response_buy.signal is not None
     assert response_buy.signal.direction == "BUY"
 
-    response_sell = Analyzer(settings=settings, classifier=FakeClassifier()).analyze(
+    response_sell = Analyzer(settings=settings, classifier=FakeClassifier(sell=86.0, buy=8.0)).analyze(
         _request(make_candles(180, "trend_down"))
     )
     assert response_sell.signal is not None
@@ -181,8 +181,9 @@ def test_signal_expiry_when_price_moves_away_from_entry(settings: Settings):
         # The signal should have been resolved within MAX_HOLD_BARS
         assert response.signal is not None
     elif response.no_trade is not None:
-        # Or no trade if gates block it
-        assert "confluence" in " ".join(response.no_trade.reasons).lower() or "insufficient" in " ".join(response.no_trade.reasons).lower()
+        # Cold-start / gate rejection reports the failing threshold (ML or confluence).
+        joined = " ".join(response.no_trade.reasons).lower()
+        assert any(token in joined for token in ("ml", "confluence", "insufficient"))
 
 
 def test_sell_sl_above_entry_tps_below(settings: Settings):

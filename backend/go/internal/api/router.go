@@ -236,6 +236,7 @@ func (s *server) health(c *gin.Context) {
 
 	c.JSON(code, gin.H{
 		"status":           status,
+		"version":          config.Version(),
 		"checks":           checks,
 		"service":          "go-backend",
 		"provider":         providerName,

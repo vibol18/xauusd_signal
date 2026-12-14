@@ -13,10 +13,10 @@ func TestSwingHighLow_Lookback10(t *testing.T) {
 		{Time: 4, Open: 105, High: 110, Low: 102, Close: 108, Volume: 100, Closed: true},
 		{Time: 5, Open: 108, High: 115, Low: 106, Close: 112, Volume: 100, Closed: true},
 		{Time: 6, Open: 112, High: 118, Low: 109, Close: 115, Volume: 100, Closed: true},
-		{Time: 7, Open: 115, High: 120, Low: 113, Close: 118, Volume: 100, Closed: true},
+		{Time: 7, Open: 115, High: 120, Low: 90, Close: 118, Volume: 100, Closed: true},
 		{Time: 8, Open: 118, High: 125, Low: 116, Close: 122, Volume: 100, Closed: true},
 		{Time: 9, Open: 122, High: 130, Low: 120, Close: 128, Volume: 100, Closed: true},
-		{Time: 10, Open: 128, High: 135, Low: 125, Close: 132, Volume: 100, Closed: true},
+		{Time: 10, Open: 128, High: 165, Low: 125, Close: 132, Volume: 100, Closed: true},
 		{Time: 11, Open: 132, High: 140, Low: 130, Close: 138, Volume: 100, Closed: true},
 		{Time: 12, Open: 138, High: 145, Low: 135, Close: 142, Volume: 100, Closed: true},
 		{Time: 13, Open: 142, High: 150, Low: 140, Close: 148, Volume: 100, Closed: true},
@@ -117,8 +117,8 @@ func TestBOSDetection_Bullish(t *testing.T) {
 	if result.Type != "bullish" {
 		t.Errorf("expected bullish BOS type, got %s", result.Type)
 	}
-	if result.Level >= 150 {
-		t.Errorf("expected BOS level below 150, got %f", result.Level)
+	if result.Level != 150 {
+		t.Errorf("expected BOS level 150, got %f", result.Level)
 	}
 	if !strings.Contains(result.Reason, "above") {
 		t.Errorf("expected reason to contain 'above', got: %s", result.Reason)
@@ -151,8 +151,8 @@ func TestBOSDetection_Bearish(t *testing.T) {
 	if result.Type != "bearish" {
 		t.Errorf("expected bearish BOS type, got %s", result.Type)
 	}
-	if result.Level <= 95 {
-		t.Errorf("expected BOS level above 95, got %f", result.Level)
+	if result.Level != 95 {
+		t.Errorf("expected BOS level 95, got %f", result.Level)
 	}
 }
 

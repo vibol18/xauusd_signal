@@ -318,11 +318,11 @@ func (d *DB) InsertSignal(ctx context.Context, s models.Signal) error {
 	}
 	_, err = d.Pool.ExecContext(ctx, `
 		INSERT IGNORE INTO signals (id, symbol, direction, timeframe, entry, sl, tp1, tp2, tp3,
-			rr, confidence, confluence, session, reasons, why_not, breakdown, ml, status,
+			rr, confidence, confluence, signal_level, session, reasons, why_not, breakdown, ml, status,
 			outcome_pips, created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		s.ID, s.Symbol, s.Direction, s.Timeframe, s.Entry, s.SL, s.TP1, s.TP2, s.TP3,
-		s.RR, s.Confidence, s.Confluence, s.Session, reasons, whyNot, breakdown, ml,
+		s.RR, s.Confidence, s.Confluence, s.SignalLevel, s.Session, reasons, whyNot, breakdown, ml,
 		normalizeStatus(s.Status), s.OutcomePips, time.Unix(s.Time, 0).UTC())
 	return err
 }
@@ -387,14 +387,14 @@ func (d *DB) UpdateSignalStatus(ctx context.Context, id, status string, outcomeP
 }
 
 const signalColumns = `id, symbol, direction, timeframe, entry, sl, tp1, tp2, tp3, rr,
-	confidence, confluence, session, reasons, why_not, breakdown, ml, status,
+	confidence, confluence, COALESCE(signal_level,''), session, reasons, why_not, breakdown, ml, status,
 	outcome_pips, UNIX_TIMESTAMP(created_at)`
 
 func scanSignal(row scanner) (models.Signal, error) {
 	var s models.Signal
 	var reasons, whyNot, breakdown, ml []byte
 	err := row.Scan(&s.ID, &s.Symbol, &s.Direction, &s.Timeframe, &s.Entry, &s.SL,
-		&s.TP1, &s.TP2, &s.TP3, &s.RR, &s.Confidence, &s.Confluence, &s.Session,
+		&s.TP1, &s.TP2, &s.TP3, &s.RR, &s.Confidence, &s.Confluence, &s.SignalLevel, &s.Session,
 		&reasons, &whyNot, &breakdown, &ml, &s.Status, &s.OutcomePips, &s.Time)
 	if err != nil {
 		return s, err

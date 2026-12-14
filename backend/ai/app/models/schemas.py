@@ -7,7 +7,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 
 class WireModel(BaseModel):
@@ -66,7 +66,11 @@ class Signal(WireModel):
     confidence: float = 0.0
     confluence: float = 0.0
     session: str = "UNKNOWN"
-    level: str = "STRONG"
+    signal_level: str = Field(
+        default="STRONG",
+        validation_alias=AliasChoices("signalLevel", "signal_level", "level"),
+        serialization_alias="signalLevel",
+    )
     risk_note: str = Field(default="", alias="riskNote")
     reasons: list[str] = Field(default_factory=list)
     why_not: list[str] = Field(default_factory=list, alias="whyNot")

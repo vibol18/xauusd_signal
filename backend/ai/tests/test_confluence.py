@@ -35,8 +35,21 @@ def test_hard_gates():
 
     blocked = evaluate_gates(82, ml, {"blocked": True, "reason": "NFP in 5 min"}, 28, False, thresholds)
     assert blocked.blocked and any("HARD BLOCK" in r for r in blocked.reasons)
-    assert evaluate_gates(50, ml, {"blocked": False}, 28, False, thresholds).blocked
-    assert evaluate_gates(82, MLResult(buy=40, sell=30), {"blocked": False}, 28, False, thresholds).blocked
+    # Tiered minimum-confluence rule: 50 passes MEDIUM (50 >= 50), <35 is blocked.
+    medium = evaluate_gates(50, ml, {"blocked": False}, 28, False, thresholds)
+    assert not medium.blocked and medium.level == "MEDIUM"
+    assert evaluate_gates(30, ml, {"blocked": False}, 28, False, thresholds).blocked
+    strict = ThresholdSet(
+        min_confluence=70, min_ml_confidence=65, news_block_minutes=30,
+        medium_confluence=70, early_confluence=70,
+    )
+    assert evaluate_gates(50, ml, {"blocked": False}, 28, False, strict).blocked
+    assert evaluate_gates(82, MLResult(buy=30, sell=20), {"blocked": False}, 28, False, thresholds).blocked
+    strict_ml = ThresholdSet(
+        min_confluence=70, min_ml_confidence=65, news_block_minutes=30,
+        medium_ml_confidence=65, early_ml_confidence=65,
+    )
+    assert evaluate_gates(82, MLResult(buy=40, sell=30), {"blocked": False}, 28, False, strict_ml).blocked
 
     warnings = evaluate_gates(82, ml, {"blocked": False}, 14, True, thresholds)
     assert not warnings.blocked
@@ -55,7 +68,14 @@ def test_confluence_gate_uses_magnitude_for_short_signals():
     thresholds = ThresholdSet(min_confluence=70, min_ml_confidence=65, news_block_minutes=30)
     sell_ml = MLResult(buy=8, sell=86, no_trade=6)
     assert not evaluate_gates(-82, sell_ml, {"blocked": False}, 28, False, thresholds).blocked
-    assert evaluate_gates(-50, sell_ml, {"blocked": False}, 28, False, thresholds).blocked
+    # Below early floor (-30) is blocked; -50 qualifies only as MEDIUM unless strict floor is set.
+    assert evaluate_gates(-30, sell_ml, {"blocked": False}, 28, False, thresholds).blocked
+    assert evaluate_gates(-50, sell_ml, {"blocked": False}, 28, False, thresholds).level == "MEDIUM"
+    strict = ThresholdSet(
+        min_confluence=70, min_ml_confidence=65, news_block_minutes=30,
+        medium_confluence=70, early_confluence=70,
+    )
+    assert evaluate_gates(-50, sell_ml, {"blocked": False}, 28, False, strict).blocked
 
 
 def test_quality_gates_enforce_rr_and_counter_trend():

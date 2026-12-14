@@ -54,10 +54,10 @@ func TestOrderBlock_Mitigation(t *testing.T) {
 }
 
 func TestFVG_Creation_Bullish(t *testing.T) {
-	// Bullish FVG: bearish candle followed by bullish candle leaving a gap
-	c1 := AnalysisCandle{Time: 1, Open: 160, High: 165, Low: 155, Close: 158, Volume: 100, Closed: true} // bearish
-	c2 := AnalysisCandle{Time: 2, Open: 157, High: 159, Low: 156, Close: 158, Volume: 100, Closed: true} // middle
-	c3 := AnalysisCandle{Time: 3, Open: 159, High: 162, Low: 160, Close: 161, Volume: 100, Closed: true} // bullish
+	// Bullish FVG: bearish candle followed by bullish candle leaving a gap (c1.Low > c3.High)
+	c1 := AnalysisCandle{Time: 1, Open: 166, High: 168, Low: 163, Close: 164, Volume: 100, Closed: true} // bearish
+	c2 := AnalysisCandle{Time: 2, Open: 162, High: 164, Low: 158, Close: 160, Volume: 100, Closed: true} // middle
+	c3 := AnalysisCandle{Time: 3, Open: 159, High: 162, Low: 158, Close: 161, Volume: 100, Closed: true} // bullish
 
 	fvg := NewBullishFVG(c1, c2, c3)
 	if fvg == nil {

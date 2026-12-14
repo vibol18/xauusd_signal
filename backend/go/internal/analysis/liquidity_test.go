@@ -33,7 +33,7 @@ func TestEQH_EQL_Detect(t *testing.T) {
 }
 
 func TestPDHPDL_Creation(t *testing.T) {
-	pdhpdl := PDHPDL{
+	pdphpdl := PDHPDL{
 		PDH: 165.0,
 		PDL: 150.0,
 		Time: 1700000000,
@@ -92,7 +92,7 @@ func TestEngulfingPattern_Bearish(t *testing.T) {
 	// Setup: prev candle bullish, current candle bearish engulfing
 	candles := []AnalysisCandle{
 		{Time: 1, Open: 100, High: 110, Low: 95, Close: 108, Volume: 100, Closed: true}, // bullish
-		{Time: 2, Open: 103, High: 115, Low: 102, Close: 100, Volume: 100, Closed: true}, // bearish engulfing
+		{Time: 2, Open: 109, High: 115, Low: 98, Close: 99, Volume: 100, Closed: true}, // bearish engulfing
 	}
 
 	pattern := NewEngulfingPattern(candles, 1, false)

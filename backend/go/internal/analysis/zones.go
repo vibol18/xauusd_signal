@@ -1,8 +1,11 @@
 package analysis
 
 import (
+	"fmt"
 	"math"
 )
+
+var _ = math.Abs
 
 // OrderBlock represents a detected Order Block with mitigation state.
 type OrderBlock struct {
@@ -13,7 +16,7 @@ type OrderBlock struct {
 	TimeRange [2]int64   `json:"timeRange"`  // [openTime, closeTime]
 	Status      ZoneStatus `json:"status"`     // "active" | "mitigated" | "invalidated"
 	Strength    float64    `json:"strength"`   // 0-100
-	MitigationPrice float64 `json:"-"`, // price at which OB was mitigated
+	MitigationPrice float64 `json:"-"` // price at which OB was mitigated
 }
 
 // NewOrderBlock creates a new bullish or bearish order block.
@@ -21,6 +24,11 @@ type OrderBlock struct {
 //           "bearish" means bullish candle before impulse (resists short)
 func NewOrderBlock(direction string, obCandle AnalysisCandle, impulseStartIdx int) *OrderBlock {
 	obType := ZoneType(direction)
+	if direction == "bullish" {
+		obType = ZoneTypeBullishFVG
+	} else if direction == "bearish" {
+		obType = ZoneTypeBearishFVG
+	}
 	priceRange := [2]float64{}
 	timeRange := [2]int64{}
 
@@ -156,8 +164,8 @@ type BreakerBlock struct {
 	BreakerTime  int64   `json:"breakerTime"`  // when the breach occurred
 }
 
-// Zone is a generic interface for all zone types.
-type Zone interface {
+// ZoneEntity is a generic interface for all zone types.
+type ZoneEntity interface {
 	GetID() string
 	GetType() ZoneType
 	GetDirection() string
@@ -242,6 +250,20 @@ func (z *ZoneCollection) MitigateFVG(fvgID string, mitigationPrice float64) {
 // AddBreakerOB adds a breaker order block.
 func (z *ZoneCollection) AddBreakerOB(breaker *BreakerBlock) {
 	z.breakerOb[breaker.ID] = breaker
+}
+
+// MitigateOB marks this order block as mitigated at the given price.
+func (ob *OrderBlock) MitigateOB(mitigationPrice float64) {
+	ob.Status = ZoneMitigated
+	ob.MitigationPrice = mitigationPrice
+}
+
+func generateOBID(direction string, ts int64) string {
+	return fmt.Sprintf("ob-%s-%d", direction, ts)
+}
+
+func generateFVGID(direction string, t1, t2 int64) string {
+	return fmt.Sprintf("fvg-%s-%d-%d", direction, t1, t2)
 }
 
 // GetActiveBreakerOBs returns all active breaker order blocks.

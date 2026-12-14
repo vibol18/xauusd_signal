@@ -169,6 +169,8 @@ class Analyzer:
             signal = self._build_signal(
                 ctx, direction, conf.score, ml, breakdown, conf.positives, why_not, symbol, tf
             )
+            signal.signal_level = gates.level or "STRONG"
+            signal.risk_note = confluence_module.LEVEL_RISK_NOTES.get(signal.signal_level, "")
             required_conf, _ = confluence_module.level_floor(gates.level or "STRONG", thresholds)
             quality = confluence_module.evaluate_quality_gates(
                 conf.score, signal.rr, adx, mtf_conflict,

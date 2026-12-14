@@ -1,17 +1,13 @@
 package analysis
 
-import (
-	"math"
-)
-
 // SwingHighLow detects Swing Highs and Swing Lowes using a configurable lookback.
 // A Swing High at index i is where candle i has the highest High over the lookback window.
 // A Swing Low at index i is where candle i has the lowest Low over the lookback window.
 // Only closed candles are considered (repainting prevention).
 type SwingHighLow struct {
-	Lookback int
-	candles  []AnalysisCandle
-	swings   []SwingPoint
+	Lookback    int
+	candles     []AnalysisCandle
+	swingPoints []SwingPoint
 }
 
 // SwingPoint represents a detected swing high or low.
@@ -53,18 +49,18 @@ func (s *SwingHighLow) Detect(candles []AnalysisCandle) []SwingPoint {
 		isHigh := true
 		isLow := true
 
-		// Check if candle i is a Swing High
-		// Candle i must have the highest High over the window [i-Lookback, i+Lookback]
+		// Check if candle i is a Swing High / Swing Low over [i-Lookback, i+Lookback]
 		for j := i - s.Lookback; j <= i+s.Lookback; j++ {
 			if j == i {
 				continue
 			}
 			if candles[j].High > candles[i].High {
 				isHigh = false
-				break
 			}
 			if candles[j].Low < candles[i].Low {
 				isLow = false
+			}
+			if !isHigh && !isLow {
 				break
 			}
 		}
@@ -161,7 +157,7 @@ func (b *BOSCHoCH) DetectBOS(candles []AnalysisCandle) *BOSResult {
 // DetectCHOCH detects Change of Character.
 // A CHoCH occurs when price breaks a swing level AND closes on the opposite side,
 // indicating a potential trend reversal.
-func (b *BOSCHoCH) DetectCHOCH(candles []AnalysisCandle) *CHOCHResult {
+func (b *BOSCHoCH) DetectCHOCH(candles []AnalysisCandle) *CHoCHResult {
 	if len(b.swingHighs) == 0 || len(b.swingLows) == 0 {
 		return nil
 	}
@@ -170,7 +166,7 @@ func (b *BOSCHoCH) DetectCHOCH(candles []AnalysisCandle) *CHOCHResult {
 
 	// Check for bullish CHoCH: was looking for low, price closes above recent swing high
 	if b.lookingFor == "high" && latestCandle.Close > b.swingHighs[len(b.swingHighs)-1].Price {
-		return &CHOCHResult{
+		return &CHoCHResult{
 			Type:      "bullish",
 			OldTrend:  "bearish",
 			NewTrend:  "bullish",
@@ -182,7 +178,7 @@ func (b *BOSCHoCH) DetectCHOCH(candles []AnalysisCandle) *CHOCHResult {
 
 	// Check for bearish CHoCH: was looking for high, price closes below recent swing low
 	if b.lookingFor == "low" && latestCandle.Close < b.swingLows[len(b.swingLows)-1].Price {
-		return &CHOCHResult{
+		return &CHoCHResult{
 			Type:      "bearish",
 			OldTrend:  "bullish",
 			NewTrend:  "bearish",

@@ -258,6 +258,9 @@ func (e *Engine) Run(ctx context.Context, candles <-chan models.Candle) error {
 				slog.Warn("market data unhealthy; new signals blocked", "timeframe", c.Timeframe, "time", c.Time)
 				continue
 			}
+			if e.hub != nil {
+				e.hub.Broadcast(models.WSMessage{Type: "candle", Data: c, TS: time.Now().UnixMilli()})
+			}
 			if e.candleStore != nil {
 				if err := e.candleStore.UpsertCandle(ctx, c); err != nil {
 					slog.Warn("live candle persistence failed", "timeframe", c.Timeframe, "error", err)
@@ -486,7 +489,7 @@ func mlGateApplies(modelVersion string) bool {
 }
 
 func (e *Engine) sessionBlocked(s models.Signal) string {
-	if e.cfg.SessionFilter == "none" {
+	if e.cfg.SessionFilter == "" || e.cfg.SessionFilter == "none" {
 		return ""
 	}
 	hour := time.Unix(s.Time, 0).UTC().Hour()
@@ -594,9 +597,17 @@ func (e *Engine) handleResult(ctx context.Context, c models.Candle, r analysisRe
 		if sessionBlock != "" {
 			reasons = append(reasons, sessionBlock)
 		}
-		signalLvl := signalLevel(s.Confluence, mlConfidence, e.cfg.SignalConfluenceLevel)
+		targetLevel := e.cfg.SignalConfluenceLevel
+		if targetLevel == "" {
+			targetLevel = "STRONG"
+		}
+		effectiveML := mlConfidence
+		if !mlGateApplies(s.ML.ModelVersion) {
+			effectiveML = 100
+		}
+		signalLvl := signalLevel(s.Confluence, effectiveML, targetLevel)
 		if len(reasons) == 0 && signalLvl == "" {
-			reasons = append(reasons, "Signal level below threshold ("+e.cfg.SignalConfluenceLevel+")")
+			reasons = append(reasons, "Signal level below threshold ("+targetLevel+")")
 		}
 		if len(reasons) == 0 {
 			s.SignalLevel = signalLvl
@@ -633,9 +644,6 @@ func signalLevel(confluence float64, mlConfidence float64, level string) string 
 		}
 	case "WATCH":
 		if mlConfidence >= 30 && math.Abs(confluence) >= 30 {
-			return "WATCH"
-		}
-		if mlConfidence >= 20 && math.Abs(confluence) >= 20 {
 			return "WATCH"
 		}
 	}
@@ -698,12 +706,12 @@ func (e *Engine) fillSignal(s models.Signal, c models.Candle, r analysisResponse
 		s.Status = models.StatusPending
 		s.OutcomePips = 0
 		s.Confluence = clamp(s.Confluence, -100, 100)
-		s.SignalLevel = signalLevel(s.Confluence, s.ML.Confidence, e.cfg.SignalConfluenceLevel)
+		s.SignalLevel = signalLevel(s.Confluence, s.ML.Confidence(), e.cfg.SignalConfluenceLevel)
 		return s
 	}
 	s.Confidence = clamp(s.Confidence, 0, 100)
 	s.Confluence = clamp(s.Confluence, -100, 100)
-	s.SignalLevel = signalLevel(s.Confluence, s.ML.Confidence, e.cfg.SignalConfluenceLevel)
+	s.SignalLevel = signalLevel(s.Confluence, s.ML.Confidence(), e.cfg.SignalConfluenceLevel)
 	s.Status = models.StatusOpen
 	s.OutcomePips = 0
 	return s
@@ -781,6 +789,9 @@ func (e *Engine) publishSignal(ctx context.Context, s models.Signal) error {
 			return fmt.Errorf("engine: persist signal: %w", err)
 		}
 	}
+	if e.hub != nil {
+		e.hub.Broadcast(models.WSMessage{Type: "signal", Data: s, TS: time.Now().UnixMilli()})
+	}
 	if e.publisher != nil {
 		if err := e.publisher.Publish(ctx, cache.ChannelSignals, s); err != nil {
 			slog.Warn("signal publish failed", "error", err)
@@ -788,9 +799,6 @@ func (e *Engine) publishSignal(ctx context.Context, s models.Signal) error {
 		if err := e.publisher.XAddSignal(ctx, s); err != nil {
 			slog.Warn("signal stream append failed", "error", err)
 		}
-	}
-	if e.hub != nil {
-		e.hub.Broadcast(models.WSMessage{Type: "signal", Data: s, TS: time.Now().UnixMilli()})
 	}
 	if e.alerter != nil {
 		e.alerter.Dispatch(ctx, s)
@@ -808,36 +816,55 @@ func (e *Engine) publishSignal(ctx context.Context, s models.Signal) error {
 // and will appear in the signal feed and chart for testing purposes.
 func (e *Engine) SendTestSignal(ctx context.Context, direction string, entryPrice float64) error {
 	var dir string
-	if direction == "BUY" || direction == "Sold" {
+	switch strings.ToUpper(strings.TrimSpace(direction)) {
+	case "BUY":
 		dir = "BUY"
-	} else if direction == "SELL" || direction == "Buy" {
+	case "SELL":
 		dir = "SELL"
-	} else {
+	default:
 		return fmt.Errorf("invalid direction: %s", direction)
+	}
+	if entryPrice <= 0 {
+		return fmt.Errorf("invalid entry price: %f", entryPrice)
+	}
+
+	sl := entryPrice - 10 // 10 point SL for test
+	tp1 := entryPrice + 20
+	tp2 := entryPrice + 30
+	tp3 := entryPrice + 40
+	confluence := 80.0
+	ml := models.MLResult{Buy: 80, Sell: 20, NoTrade: 0}
+	if dir == "SELL" {
+		sl = entryPrice + 10
+		tp1 = entryPrice - 20
+		tp2 = entryPrice - 30
+		tp3 = entryPrice - 40
+		confluence = -80.0
+		ml = models.MLResult{Buy: 20, Sell: 80, NoTrade: 0}
 	}
 
 	s := models.Signal{
-		ID:         uuid.NewString(),
-		Symbol:     "XAUUSD",
-		Direction:  dir,
-		Timeframe:  "M15",
-		Time:       time.Now().Unix(),
-		Entry:      entryPrice,
-		SL:         entryPrice - 10, // 10 point SL for test
-		TP1:        entryPrice + 20, // 1:2 RR for test
-		TP2:        entryPrice + 30, // 1:3 RR for test
-		TP3:        entryPrice + 40, // 1:4 RR for test
-		Confidence: 80, // High confidence for test
-		Confluence: 80, // High confluence for test
-		ML: models.MLResult{
-			Buy:   80,
-			Sell:  20,
-			NoTrade: 0,
-		},
+		ID:          uuid.NewString(),
+		Symbol:      "XAUUSD",
+		Direction:   dir,
+		Timeframe:   "M15",
+		Time:        time.Now().Unix(),
+		Entry:       entryPrice,
+		SL:          sl,
+		TP1:         tp1,
+		TP2:         tp2,
+		TP3:         tp3,
+		RR:          2.0,
+		Confidence:  80,
+		Confluence:  confluence,
+		ML:          ml,
 		Status:      models.StatusOpen,
 		SignalLevel: "STRONG",
 		Reasons:     []string{},
 		WhyNot:      []string{"Test signal for admin verification"},
+	}
+	if err := s.Validate(); err != nil {
+		return fmt.Errorf("engine: invalid test signal: %w", err)
 	}
 
 	if e.store != nil {

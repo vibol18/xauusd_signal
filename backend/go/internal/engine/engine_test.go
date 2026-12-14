@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -277,7 +278,7 @@ func TestAnalyzeAllowsShortSignalWithNegativeConfluence(t *testing.T) {
 		s.Entry, s.SL, s.TP1, s.TP2, s.TP3 = 2650, 2655, 2644, 2638, 2630
 		s.ML = models.MLResult{Buy: 12, Sell: 78, NoTrade: 10, ModelVersion: "test-1"}
 		return analysisResponse{Signal: &s, Breakdown: s.Breakdown, ML: s.ML}
-	}, nil}
+	}, nil)
 	defer srv.Close()
 	store := newFakeStore()
 	eng := New(testConfig(srv.URL), Deps{Store: store, HTTPClient: srv.Client()})
@@ -298,7 +299,7 @@ func TestAnalyzeAllowsShortSignalWithModerateConfluence(t *testing.T) {
 		s.Entry, s.SL, s.TP1, s.TP2, s.TP3 = 2650, 2655, 2640, 2635, 2630
 		s.ML = models.MLResult{Buy: 25, Sell: 60, NoTrade: 15, ModelVersion: "test-1"}
 		return analysisResponse{Signal: &s, Breakdown: s.Breakdown, ML: s.ML}
-	}, nil}
+	}, nil)
 	defer srv.Close()
 	store := newFakeStore()
 	eng := New(testConfig(srv.URL), Deps{Store: store, HTTPClient: srv.Client()})
@@ -321,7 +322,7 @@ func TestAnalyzeAllowsShortSignalWithRulesOnly(t *testing.T) {
 		s.Entry, s.SL, s.TP1, s.TP2, s.TP3 = 2650, 2655, 2644, 2638, 2630
 		s.ML = models.MLResult{Buy: 10, Sell: 30, NoTrade: 60, ModelVersion: "rules-only"}
 		return analysisResponse{Signal: &s, Breakdown: s.Breakdown, ML: s.ML}
-	}, nil}
+	}, nil)
 	defer srv.Close()
 	store := newFakeStore()
 	eng := New(testConfig(srv.URL), Deps{Store: store, HTTPClient: srv.Client()})
@@ -331,11 +332,6 @@ func TestAnalyzeAllowsShortSignalWithRulesOnly(t *testing.T) {
 	// rules-only skips ML gate, should publish signal if validation passes
 	if store.signalCount() != 1 || store.noTradeCount() != 0 {
 		t.Fatalf("signals=%d noTrades=%d, want 1/0 for rules-only SELL; reasons=%v",
-			store.signalCount(), store.noTradeCount(), store.lastNoTrade().Reasons)
-	}
-}
-	if store.signalCount() != 1 || store.noTradeCount() != 0 {
-		t.Fatalf("signals=%d noTrades=%d, want 1/0 for a SHORT signal; reasons=%v",
 			store.signalCount(), store.noTradeCount(), store.lastNoTrade().Reasons)
 	}
 }
@@ -534,5 +530,44 @@ func TestEntryDistance(t *testing.T) {
 		t.Logf("Entry %.2f within %.1f%% of close %.2f - OK", s.Entry, entryDistance/maxEntryDistance*100, c.Close)
 	} else {
 		t.Logf("Entry %.2f far from close %.2f - would be Pending", s.Entry, c.Close)
+	}
+}
+
+func TestSendTestSignal_BuyAndSell(t *testing.T) {
+	store := newFakeStore()
+	eng := New(&config.Config{Symbol: "XAUUSD", Timeframes: []string{models.TFM15}}, Deps{
+		Store:   store,
+		Candles: candle.NewStore("XAUUSD", 10),
+	})
+
+	if err := eng.SendTestSignal(context.Background(), "BUY", 2650); err != nil {
+		t.Fatalf("SendTestSignal(BUY): %v", err)
+	}
+	if err := eng.SendTestSignal(context.Background(), "SELL", 2650); err != nil {
+		t.Fatalf("SendTestSignal(SELL): %v", err)
+	}
+	if err := eng.SendTestSignal(context.Background(), "INVALID", 2650); err == nil {
+		t.Fatal("SendTestSignal(INVALID) expected error, got nil")
+	}
+
+	if len(store.signals) != 2 {
+		t.Fatalf("got %d stored signals, want 2", len(store.signals))
+	}
+	buy := store.signals[0]
+	if buy.Direction != "BUY" || buy.SL >= buy.Entry || buy.TP1 <= buy.Entry || buy.TP2 <= buy.TP1 || buy.TP3 <= buy.TP2 {
+		t.Errorf("invalid BUY test signal levels: %+v", buy)
+	}
+	if err := buy.Validate(); err != nil {
+		t.Errorf("BUY test signal failed Validate(): %v", err)
+	}
+	sell := store.signals[1]
+	if sell.Direction != "SELL" || sell.SL <= sell.Entry || sell.TP1 >= sell.Entry || sell.TP2 >= sell.TP1 || sell.TP3 >= sell.TP2 {
+		t.Errorf("invalid SELL test signal levels: %+v", sell)
+	}
+	if sell.Confluence >= 0 || sell.ML.Sell <= sell.ML.Buy {
+		t.Errorf("SELL test signal polarity wrong: confluence=%v ml=%+v", sell.Confluence, sell.ML)
+	}
+	if err := sell.Validate(); err != nil {
+		t.Errorf("SELL test signal failed Validate(): %v", err)
 	}
 }

@@ -109,7 +109,16 @@ def level_floor(level: str, thresholds: ThresholdSet) -> tuple[float, float]:
 def classify_level(
     confluence: float, ml_confidence: float, thresholds: ThresholdSet, model_backed: bool = True,
 ) -> str | None:
-    """Return the highest level whose floors are met, or None."""
+    """Return the highest tier (STRONG -> MEDIUM -> EARLY) whose floors are met, or None.
+
+    Minimum-confluence rule: signals are admitted in descending order of strictness
+    against |confluence| and ML confidence:
+    - STRONG: |confluence| >= min_confluence (default 70) and ML >= min_ml_confidence (65)
+    - MEDIUM: |confluence| >= medium_confluence (default 50) and ML >= medium_ml_confidence (50)
+    - EARLY:  |confluence| >= early_confluence (default 35) and ML >= early_ml_confidence (40)
+    Any setup below the lowest tier floor (early_confluence) is blocked (returns None).
+    To enforce a single strict floor, set medium_confluence and early_confluence >= min_confluence.
+    """
     score = abs(confluence)
     effective_ml = ml_confidence if model_backed else 100.0
     for name in LEVEL_ORDER:

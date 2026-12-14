@@ -1,4 +1,5 @@
 package analysis
+import "math"
 
 // CandlestickPattern is an interface for all candlestick pattern detectors.
 type CandlestickPattern interface {
@@ -6,7 +7,6 @@ type CandlestickPattern interface {
 	GetConfidence() float64 // 0-100
 	GetReason() string
 }
-
 // EngulfingPattern represents a bullish or bearish engulfing pattern.
 type EngulfingPattern struct {
 	Bullish bool     `json:"bullish"`
@@ -31,10 +31,10 @@ func NewEngulfingPattern(candles []AnalysisCandle, index int, bullish bool) *Eng
 		// Bullish engulfing: current candle's close > prev open AND
 		// current candle's open < prev close AND both are opposite color
 		// i.e., prev is bearish, current is bullish
-		if prev.Close > prev.Open && // prev was bearish
+		if prev.Close < prev.Open && // prev was bearish
 			curr.Close > curr.Open && // current is bullish
-			curr.Open < prev.Close && // curr opens below prev close
-			curr.Close > prev.Open {  // curr closes above prev open
+			curr.Open <= prev.Close && // curr opens at/below prev close
+			curr.Close >= prev.Open {  // curr closes at/above prev open
 			pattern = &EngulfingPattern{
 				Bullish: true,
 				Confidence: 75,
@@ -44,10 +44,10 @@ func NewEngulfingPattern(candles []AnalysisCandle, index int, bullish bool) *Eng
 	} else {
 		// Bearish engulfing: current candle's close < prev open AND
 		// current candle's open > prev close AND prev is bullish, current is bearish
-		if prev.Close < prev.Open && // prev was bullish
+		if prev.Close > prev.Open && // prev was bullish
 			curr.Close < curr.Open && // current is bearish
-			curr.Open > prev.Close && // curr opens above prev close
-			curr.Close < prev.Open {  // curr closes below prev open
+			curr.Open >= prev.Close && // curr opens at/above prev close
+			curr.Close <= prev.Open {  // curr closes at/below prev open
 			pattern = &EngulfingPattern{
 				Bullish: false,
 				Confidence: 75,

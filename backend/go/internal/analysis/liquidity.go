@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"fmt"
 	"math"
 	"strings"
 )
@@ -215,4 +216,8 @@ func (ls *LiquiditySweep) IsBuySweep() bool {
 // IsSellSweep returns true if this is a sell (bearish) sweep.
 func (ls *LiquiditySweep) IsSellSweep() bool {
 	return ls.Type == "sell_sweep"
+}
+
+func generateSweepID(level float64, ts int64) string {
+	return fmt.Sprintf("sweep-%.2f-%d", level, ts)
 }

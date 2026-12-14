@@ -1,9 +1,5 @@
 package analysis
 
-import (
-	"math"
-)
-
 // ConfluenceEngine aggregates concept scores into a 0-100 signal score.
 // It uses weighted concepts, ADX trend validation, and damping for coverage.
 type ConfluenceEngine struct {

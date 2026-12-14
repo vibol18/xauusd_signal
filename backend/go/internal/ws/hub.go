@@ -296,6 +296,9 @@ func (r *RedisBroadcaster) Broadcast(msg models.WSMessage) {
 	if r == nil || r.cache == nil {
 		return
 	}
+	if msg.TS == 0 {
+		msg.TS = time.Now().UnixMilli()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := r.cache.Publish(ctx, cache.ChannelWS, msg); err != nil {

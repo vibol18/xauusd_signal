@@ -12,6 +12,17 @@ import (
 	"strings"
 )
 
+// BuildVersion identifies the compiled server build (overridable via -ldflags or BUILD_VERSION).
+var BuildVersion = "1.0.0-stepA"
+
+// Version returns the active build version string.
+func Version() string {
+	if v := strings.TrimSpace(os.Getenv("BUILD_VERSION")); v != "" {
+		return v
+	}
+	return BuildVersion
+}
+
 // Config is the complete runtime configuration of the backend.
 type Config struct {
 	// Storage and service wiring.
@@ -133,6 +144,7 @@ func Load() (*Config, error) {
 		SignalMinMLConfidence:   getFloat("SIGNAL_MIN_ML_CONFIDENCE", 65),
 		SignalConfluenceLevel:   get("SIGNAL_CONFLUENCE_LEVEL", "STRONG"),
 		SignalMLConfidenceLevel: get("SIGNAL_ML_CONFIDENCE_LEVEL", "STRONG"),
+		SessionFilter:           strings.ToLower(get("SESSION_FILTER", "none")),
 		NewsBlockMinutes:        getInt("NEWS_BLOCK_MINUTES", 30),
 		NewsWarnMinutes:        getInt("NEWS_WARN_MINUTES", 120),
 		AnalysisTimeframes:     parseCSV(get("ANALYSIS_TIMEFRAMES", "M15,H1,H4")),

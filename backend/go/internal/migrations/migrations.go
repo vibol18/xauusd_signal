@@ -14,5 +14,10 @@ var Init string
 //go:embed 002_drawings.sql
 var Drawings string
 
+// SignalLevel adds the signal_level column to signals.
+//
+//go:embed 003_signal_level.sql
+var SignalLevel string
+
 // SQL is the complete, idempotent MariaDB/MySQL schema applied at startup.
-var SQL = Init + "\n" + Drawings
+var SQL = Init + "\n" + Drawings + "\n" + SignalLevel
