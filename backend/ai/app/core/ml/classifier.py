@@ -62,7 +62,7 @@ class DirectionClassifier:
     def train(self, X: Any, y: Any, min_samples: int = 30) -> dict[str, Any]:
         features = _clean_matrix(X, len(self.feature_names))
         labels = np.asarray(y, dtype="int64").ravel()
-        valid = labels >= 0
+        valid = np.isin(labels, CLASSES)
         features, labels = features[valid], labels[valid]
         if len(labels) < max(10, int(min_samples)) or len(np.unique(labels)) < 2:
             raise ValueError("insufficient labelled samples for classifier training")
@@ -143,11 +143,24 @@ class DirectionClassifier:
         if not self.ready or features.shape[0] == 0:
             return np.tile(np.asarray([0.0, 1.0, 0.0]), (features.shape[0], 1))
         raw = np.asarray(self.model.predict_proba(features), dtype="float64")
-        if raw.shape[1] < len(CLASSES):
+        observed = getattr(self.model, "classes_", None)
+        if raw.shape[1] < len(CLASSES) or (
+            observed is not None and not np.array_equal(np.asarray(observed), np.arange(len(CLASSES)))
+        ):
             padded = np.zeros((raw.shape[0], len(CLASSES)), dtype="float64")
-            observed = np.asarray(getattr(self.model, "classes_", np.arange(raw.shape[1])))
-            for column, class_value in enumerate(observed):
-                target = int(class_value) if class_value in CLASSES else 1
+            obs = np.arange(raw.shape[1]) if observed is None else np.asarray(observed, dtype="int64")
+            uses_raw_classes = bool(np.any(obs < 0))
+            classes_arr = np.asarray(CLASSES)
+            for column, class_value in enumerate(obs):
+                if column >= raw.shape[1]:
+                    break
+                val = int(class_value)
+                if uses_raw_classes and val in CLASSES:
+                    target = int(np.searchsorted(classes_arr, val))
+                elif 0 <= val < len(CLASSES):
+                    target = val
+                else:
+                    target = 1
                 padded[:, target] = raw[:, column]
             raw = padded
         return softmax_calibrate(raw[:, : len(CLASSES)])
