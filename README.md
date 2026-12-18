@@ -20,8 +20,50 @@ and a React dashboard — deployable with one command.
 
 > **Database note:** The current stack uses XAMPP MariaDB on the Windows host
 > (`127.0.0.1:3306`, DB `xau_signals`). Running a containerized MariaDB service
-> inside `docker-compose.yml` is a supported future option if you later want the
-> database managed inside Docker instead of XAMPP.
+> inside `docker-compose.yml` is available via `--profile localdb` if you later
+> want the database managed inside Docker instead of XAMPP.
+
+### Development (hot reload) vs Production-like mode
+
+**Windows Command Prompt:**
+
+```cmd
+dev.bat        # Start hot-reload dev stack (Vite HMR + Air + Uvicorn --reload), wait until healthy
+logs.bat       # Follow all container logs
+stop.bat       # Stop containers (keeps volumes and DB data)
+reset-db.bat   # Delete Docker volumes after explicit YES confirmation
+prod.bat       # Production-like build (Nginx static frontend + compiled Go + Uvicorn)
+```
+
+**Git Bash / Linux / macOS:**
+
+```bash
+./dev.sh       # Hot-reload dev stack
+./logs.sh      # Follow logs
+./stop.sh      # Stop containers (keeps volumes)
+./reset-db.sh  # Delete Docker volumes after confirmation
+./prod.sh      # Production-like build
+```
+
+**Compose watch (optional, Docker Compose >= 2.22):**
+
+```cmd
+docker compose -f docker-compose.yml -f docker-compose.dev.yml watch
+```
+
+**Optional containerized MariaDB (`localdb` profile):**
+
+```cmd
+docker compose --profile localdb -f docker-compose.yml -f docker-compose.dev.yml up -d --build
+```
+
+### Troubleshooting
+
+- **Docker Desktop not running:** Start Docker Desktop and wait until the whale icon shows running, then re-run `dev.bat` or `prod.bat`.
+- **XAMPP MySQL / MariaDB not started:** Open the XAMPP Control Panel and start **MySQL**. In dev/prod mode `go-backend` logs `"MariaDB unreachable — check that XAMPP MySQL..."` and retries every 5s until MySQL comes up.
+- **Port already in use (`3000`, `8088`, `8000`, `6379`, `3306`):** Stop any local dev server (`npm run dev`, `uvicorn`, previous container) or set `FRONTEND_PORT` / `BACKEND_PORT` / `AI_PORT` in `.env`.
+- **Polling not detecting file changes on Windows:** `docker-compose.dev.yml` enables `CHOKIDAR_USEPOLLING=true` + Vite `usePolling` (300 ms), `WATCHFILES_FORCE_POLLING=true` for Uvicorn, and `poll = true` in `backend/go/.air.toml`. Ensure the file is saved on disk.
+- **Browser shows stale UI:** Press **Ctrl+F5** in the browser and verify the footer status bar shows the updated `UI` and `API` version/timestamp stamps.
 
 Open **http://localhost:3000** (or click **Open Dashboard**). With no provider keys, the development stack uses the
 keyless `public` feed (Swissquote live quotes, Kraken PAXG history) and produces candles, analysis and signals.

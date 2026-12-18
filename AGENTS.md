@@ -95,3 +95,7 @@ make clean                     # stop and delete volumes (destructive)
 - `make test` must pass before reporting a phase complete.
 - `make up` must reach all-healthy before reporting a phase complete.
 - Fix failures in the implementation, not by weakening assertions.
+
+## Dev hot-reload rule
+
+In dev mode rely on hot reload. After any change: confirm the service restarted or reloaded (version stamp changed), run the tests, check the browser, and tell the user the URL and to press Ctrl+F5. For dependency or Dockerfile changes, run the rebuild command. Never report a change as finished before you verified it in the running container.

@@ -128,7 +128,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	database, err := retry(ctx, startupAttempts, 2*time.Second, func() (*db.DB, error) {
+	database, err := retryDBUntilReady(ctx, 5*time.Second, func() (*db.DB, error) {
 		return db.New(ctx, cfg.DatabaseURL)
 	})
 	if err != nil {
@@ -322,6 +322,29 @@ func backfill(ctx context.Context, cfg *config.Config, manager *feed.Manager, bu
 			cancel()
 		}
 		slog.Info("backfill complete", "timeframe", tf, "candles", len(candles))
+	}
+}
+
+// retryDBUntilReady keeps retrying database connection every interval so the
+// backend prints a clear message instead of exiting in a crash loop when MariaDB is stopped.
+func retryDBUntilReady(ctx context.Context, interval time.Duration, fn func() (*db.DB, error)) (*db.DB, error) {
+	attempt := 0
+	for {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		attempt++
+		database, err := fn()
+		if err == nil {
+			return database, nil
+		}
+		slog.Warn("MariaDB unreachable — check that XAMPP MySQL (or localdb profile) is running; retrying",
+			"attempt", attempt, "retryEvery", interval.String(), "error", err)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(interval):
+		}
 	}
 }
 

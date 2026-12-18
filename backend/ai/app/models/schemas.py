@@ -198,6 +198,7 @@ class HealthResponse(WireModel):
     status: str = "ok"
     service: str = "python-ai"
     version: str = "1.0.0"
+    started_at: str = Field(default="", alias="startedAt")
     model_version: str = Field(default="cold-start", alias="modelVersion")
     torch_available: bool = Field(default=False, alias="torchAvailable")
 

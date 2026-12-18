@@ -4,7 +4,9 @@ import type { PageKey } from '@/types';
 import { TopBar } from '@/components/TopBar';
 import { useStore } from '@/store/useStore';
 
-const UI_VERSION = '1.0.0-stepA';
+const UI_VERSION = import.meta.env.DEV
+  ? `dev@${new Date().toISOString().slice(11, 19)}Z`
+  : (typeof __UI_BUILD_STAMP__ !== 'undefined' ? __UI_BUILD_STAMP__ : '1.0.0');
 
 const TABS: Array<{ key: PageKey; label: string; icon: typeof LayoutDashboard }> = [
   { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -35,7 +37,7 @@ export function Layout({ page, onNavigate, onToggleTheme, onLogin, onLogout, chi
         <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-2">
           <span>Educational analysis only. Not financial advice. Signals can be wrong. Never risk money you can&apos;t afford to lose.</span>
           <span className="font-mono text-[10px] text-fg">
-            WS {wsStatus} · {marketStatus?.source || 'feed'} · UI v{UI_VERSION} · API {settingsVersion ?? 'offline'}
+            WS {wsStatus} · {marketStatus?.source || 'feed'} · UI {UI_VERSION} · API {settingsVersion ?? 'offline'}
           </span>
         </div>
       </footer>

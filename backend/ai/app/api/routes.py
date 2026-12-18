@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Body, Request
@@ -19,6 +21,9 @@ from app.models.schemas import (
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+STARTED_AT = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+GIT_SHA = os.getenv("GIT_SHA", "dev").strip() or "dev"
+AI_VERSION_STAMP = f"{__version__}+{GIT_SHA}@{STARTED_AT}"
 
 
 @router.get("/health", response_model=HealthResponse)
@@ -32,7 +37,8 @@ def health(request: Request) -> HealthResponse:
     trainer = getattr(request.app.state, "trainer", None)
     version = getattr(getattr(trainer, "classifier", None), "version", "cold-start")
     return HealthResponse(
-        status="ok", version=__version__, model_version=version, torch_available=torch_ok
+        status="ok", version=AI_VERSION_STAMP, started_at=STARTED_AT,
+        model_version=version, torch_available=torch_ok,
     )
 
 

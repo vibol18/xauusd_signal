@@ -1,0 +1,20 @@
+root = "."
+tmp_dir = "/tmp/air"
+
+[build]
+  cmd = "go build -o /tmp/air/xau-server ./cmd/server"
+  bin = "/tmp/air/xau-server"
+  include_ext = ["go", "sql", "json"]
+  exclude_dir = ["tmp", "bin", ".git"]
+  exclude_regex = ["_test\\.go$"]
+  delay = 300
+  poll = true
+  poll_interval = 500
+  send_interrupt = true
+  kill_delay = "500ms"
+
+[log]
+  time = false
+
+[misc]
+  clean_on_exit = true

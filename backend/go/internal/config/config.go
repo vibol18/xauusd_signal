@@ -10,17 +10,28 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // BuildVersion identifies the compiled server build (overridable via -ldflags or BUILD_VERSION).
-var BuildVersion = "1.0.0-stepA"
+var BuildVersion = "1.0.0"
+var startedAt = time.Now().UTC().Format("2026-01-02T15:04:05Z")
 
-// Version returns the active build version string.
+// StartedAt returns the UTC startup timestamp of this process.
+func StartedAt() string {
+	return startedAt
+}
+
+// Version returns the active build/reload stamp (base+git_sha@started_at).
 func Version() string {
 	if v := strings.TrimSpace(os.Getenv("BUILD_VERSION")); v != "" {
 		return v
 	}
-	return BuildVersion
+	sha := strings.TrimSpace(os.Getenv("GIT_SHA"))
+	if sha == "" {
+		sha = "dev"
+	}
+	return fmt.Sprintf("%s+%s@%s", BuildVersion, sha, startedAt)
 }
 
 // Config is the complete runtime configuration of the backend.
