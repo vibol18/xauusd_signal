@@ -15,7 +15,7 @@ import (
 
 // BuildVersion identifies the compiled server build (overridable via -ldflags or BUILD_VERSION).
 var BuildVersion = "1.0.0"
-var startedAt = time.Now().UTC().Format("2026-01-02T15:04:05Z")
+var startedAt = time.Now().UTC().Format(time.RFC3339)
 
 // StartedAt returns the UTC startup timestamp of this process.
 func StartedAt() string {

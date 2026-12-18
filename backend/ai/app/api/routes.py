@@ -1,4 +1,4 @@
-"""FastAPI routes: health, analyze, backtest, train, models, metrics."""
+"""FastAPI routes: health, analyze, backtest, train, models, and metrics."""
 from __future__ import annotations
 
 import json
