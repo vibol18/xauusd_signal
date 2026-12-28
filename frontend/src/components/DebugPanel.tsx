@@ -38,6 +38,10 @@ export const DebugPanel: React.FC<DebugPanelProps> = ({ isOpen, setIsOpen }) => 
     lastGateFail: string | null;
     gateReasons: string[];
     signalCountByLevel: Record<string, number>;
+    warnings: string[];
+    last24hCount: number;
+    buy24hCount: number;
+    sell24hCount: number;
   }>({
     confluence: 0,
     mlBuy: 0,
@@ -46,19 +50,46 @@ export const DebugPanel: React.FC<DebugPanelProps> = ({ isOpen, setIsOpen }) => 
     lastGateFail: null,
     gateReasons: [],
     signalCountByLevel: { STRONG: 0, MEDIUM: 0, EARLY: 0 },
+    warnings: [],
+    last24hCount: 0,
+    buy24hCount: 0,
+    sell24hCount: 0,
   });
 
   const [testSignal, setTestSignal] = useState<DebugSignal | null>(null);
 
-  // Fetch and analyze debug data from the API
+  // Fetch and analyze debug data from the API and /health
   useEffect(() => {
     async function fetchDebugData() {
       try {
-        // Get recent signals to analyze their scores
-        const signals: Signal[] = await getSignals({ limit: 20, status: "OPEN" });
+        const [signals, healthRes]: [Signal[], Response | null] = await Promise.all([
+          getSignals({ limit: 50 }),
+          fetch('/health').catch(() => null),
+        ]);
+        const health = healthRes && healthRes.ok ? await healthRes.json().catch(() => null) : null;
+        const nowSec = Math.floor(Date.now() / 1000);
+        const recent24h = signals.filter((s) => s.time >= nowSec - 86400);
+        const buy24hCount = recent24h.filter((s) => s.direction === 'BUY').length;
+        const sell24hCount = recent24h.filter((s) => s.direction === 'SELL').length;
+        const warnings: string[] = [];
+        if (recent24h.length === 0) {
+          warnings.push('No signals emitted in the last 24 hours of market data.');
+        } else if (buy24hCount === 0 || sell24hCount === 0) {
+          warnings.push(`One-sided flow in last 24h: ${buy24hCount} BUY / ${sell24hCount} SELL.`);
+        }
+        if (health) {
+          if (health.engine !== 'running') {
+            warnings.push(`Engine status is "${health.engine}" (expected "running").`);
+          }
+          const tickAge = typeof health.lastTickTime === 'number' && health.lastTickTime > 0
+            ? nowSec - health.lastTickTime
+            : 9999;
+          if (tickAge > 1800) {
+            warnings.push(`Engine heartbeat / tick age stale (${Math.round(tickAge / 60)}m > 2x M15 periods).`);
+          }
+        }
 
         if (signals.length > 0) {
-          // Compute aggregate stats from recent signals
           let totalConfluence = 0;
           let totalMlBuy = 0;
           let totalMlSell = 0;
@@ -82,9 +113,13 @@ export const DebugPanel: React.FC<DebugPanelProps> = ({ isOpen, setIsOpen }) => 
             mlBuy: totalMlBuy / n,
             mlSell: totalMlSell / n,
             mlNoTrade: totalMlNoTrade / n,
-            lastGateFail: "Signals received - checking gates",
-            gateReasons: [],
+            lastGateFail: recent24h.length ? `${recent24h.length} signals in last 24h` : "0 signals in last 24h — inspect funnel",
+            gateReasons: warnings,
             signalCountByLevel: levelCounts,
+            warnings,
+            last24hCount: recent24h.length,
+            buy24hCount,
+            sell24hCount,
           });
         } else {
           setDebugData({
@@ -92,9 +127,13 @@ export const DebugPanel: React.FC<DebugPanelProps> = ({ isOpen, setIsOpen }) => 
             mlBuy: 0,
             mlSell: 0,
             mlNoTrade: 0,
-            lastGateFail: "No open signals found - analysis may be blocked",
-            gateReasons: ["No signals in last 20 candles"],
+            lastGateFail: "No signals found in database",
+            gateReasons: warnings.length ? warnings : ["No signals in database yet"],
             signalCountByLevel: { STRONG: 0, MEDIUM: 0, EARLY: 0 },
+            warnings,
+            last24hCount: 0,
+            buy24hCount: 0,
+            sell24hCount: 0,
           });
         }
       } catch (err) {
@@ -107,12 +146,16 @@ export const DebugPanel: React.FC<DebugPanelProps> = ({ isOpen, setIsOpen }) => 
           lastGateFail: `Fetch error: ${(err as Error).message}`,
           gateReasons: ["Failed to fetch debug data"],
           signalCountByLevel: { STRONG: 0, MEDIUM: 0, EARLY: 0 },
+          warnings: [`Fetch error: ${(err as Error).message}`],
+          last24hCount: 0,
+          buy24hCount: 0,
+          sell24hCount: 0,
         });
       }
     }
 
-    fetchDebugData();
-  }, []);
+    if (isOpen) fetchDebugData();
+  }, [isOpen]);
 
   // Send test signal handler
   const handleTestSignal = async (direction: "BUY" | "SELL") => {
@@ -164,6 +207,18 @@ export const DebugPanel: React.FC<DebugPanelProps> = ({ isOpen, setIsOpen }) => 
             ✕ Close
           </button>
         </div>
+
+        {/* Warnings banner */}
+        {debugData.warnings.length > 0 && (
+          <div className="mb-4 rounded-lg border border-amber-500/50 bg-amber-500/10 p-3 text-xs text-amber-200">
+            <div className="font-bold text-amber-300">Health &amp; Flow Warnings</div>
+            <ul className="mt-1 list-disc space-y-0.5 pl-4">
+              {debugData.warnings.map((w, idx) => (
+                <li key={idx}>{w}</li>
+              ))}
+            </ul>
+          </div>
+        )}
 
         {/* Confluence & ML Scores Section */}
         <div className="mb-6 p-4 rounded-lg border border-slate-700 bg-slate-950">
@@ -221,14 +276,12 @@ export const DebugPanel: React.FC<DebugPanelProps> = ({ isOpen, setIsOpen }) => 
             <button
               onClick={() => handleTestSignal("BUY")}
               className="flex-1 rounded-md px-3 py-2 text-sm font-medium bg-green-600 text-white hover:bg-green-500 transition-colors"
-              disabled={testSignal === null}
             >
               TEST BUY
             </button>
             <button
               onClick={() => handleTestSignal("SELL")}
               className="flex-1 rounded-md px-3 py-2 text-sm font-medium bg-red-600 text-white hover:bg-red-500 transition-colors"
-              disabled={testSignal === null}
             >
               TEST SELL
             </button>

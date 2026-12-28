@@ -3,6 +3,7 @@ import {
   ColorType,
   CrosshairMode,
   LineStyle,
+  LineType,
   createChart,
   type CandlestickData,
   type IChartApi,
@@ -12,8 +13,9 @@ import {
   type MouseEventParams,
   type SeriesMarker,
   type UTCTimestamp,
+  type WhitespaceData,
 } from 'lightweight-charts';
-import { Activity, CandlestickChart, Layers3, TrendingUp } from 'lucide-react';
+import { Activity, Bot, CandlestickChart, Copy, Layers3, Sparkles, TrendingUp, X } from 'lucide-react';
 import { TIMEFRAME_SECONDS, TIMEFRAMES, type Candle, type Signal, type Timeframe } from '@/types';
 import { formatPrice } from '@/lib/format';
 import { selectActiveCandles, selectSelectedSignal, useStore, type OverlayKey } from '@/store/useStore';
@@ -22,14 +24,27 @@ import { DrawingLayer } from '@/components/chart/DrawingLayer';
 import { DrawingToolbar } from '@/components/chart/DrawingToolbar';
 import { RecommendationBadge } from '@/components/chart/RecommendationBadge';
 
+const TF_SHORT_LABELS: Record<Timeframe, string> = {
+  M1: '1m',
+  M5: '5m',
+  M15: '15m',
+  M30: '30m',
+  H1: '1h',
+  H4: '4h',
+  D1: '1d',
+};
+
 interface ChartSeries {
   candle: ISeriesApi<'Candlestick'>;
   ema9: ISeriesApi<'Line'>;
   ema21: ISeriesApi<'Line'>;
   ema50: ISeriesApi<'Line'>;
   ema200: ISeriesApi<'Line'>;
-  supertrend: ISeriesApi<'Line'>;
+  bullTrail: ISeriesApi<'Line'>;
+  bearTrail: ISeriesApi<'Line'>;
 }
+
+type TrailPoint = LineData | WhitespaceData;
 
 interface Shape {
   x: number;
@@ -53,12 +68,12 @@ const OVERLAY_OPTIONS: OverlayOption[] = [
   { key: 'orderBlocks', label: 'OB', icon: CandlestickChart },
   { key: 'fvgs', label: 'FVG', icon: Layers3 },
   { key: 'fibonacci', label: 'Fib', icon: TrendingUp },
-  { key: 'supertrend', label: 'SuperT', icon: Activity },
+  { key: 'supertrend', label: 'Trail', icon: Activity },
 ];
 
 const EMA_COLORS: Record<'9' | '21' | '50' | '200', string> = {
   '9': '#f5a524',
-  '21': '#5b9cf8',
+  '21': '#f5c542',
   '50': '#b47cf0',
   '200': '#e0e6f2',
 };
@@ -75,14 +90,22 @@ function ema(candles: Candle[], period: number): LineData[] {
   return result;
 }
 
-function supertrend(candles: Candle[], period = 10, multiplier = 3): LineData[] {
-  if (candles.length < period + 1) return [];
+interface TrailComputation {
+  bull: TrailPoint[];
+  bear: TrailPoint[];
+  latest: { price: number; trend: 1 | -1 } | null;
+}
+
+function supertrendBands(candles: Candle[], period = 10, multiplier = 3): TrailComputation {
+  if (candles.length < period + 1) return { bull: [], bear: [], latest: null };
   let atr = 0;
   let previousClose = candles[0].close;
   let finalUpper = 0;
   let finalLower = 0;
-  let trend = 1;
-  const output: LineData[] = [];
+  let trend: 1 | -1 = 1;
+  const bull: TrailPoint[] = [];
+  const bear: TrailPoint[] = [];
+  let latest: { price: number; trend: 1 | -1 } | null = null;
   for (let i = 0; i < candles.length; i++) {
     const candle = candles[i];
     const trueRange = Math.max(
@@ -100,10 +123,19 @@ function supertrend(candles: Candle[], period = 10, multiplier = 3): LineData[] 
     if (trend === -1 && upper > finalUpper) upper = finalUpper;
     finalUpper = upper;
     finalLower = lower;
-    output.push({ time: candle.time as UTCTimestamp, value: trend === 1 ? lower : upper });
+    const t = candle.time as UTCTimestamp;
+    const stopPrice = trend === 1 ? lower : upper;
+    if (trend === 1) {
+      bull.push({ time: t, value: lower });
+      bear.push({ time: t });
+    } else {
+      bull.push({ time: t });
+      bear.push({ time: t, value: upper });
+    }
+    latest = { price: stopPrice, trend };
     previousClose = candle.close;
   }
-  return output;
+  return { bull, bear, latest };
 }
 
 function pivotLevels(candles: Candle[], currentPrice: number): number[] {
@@ -166,6 +198,8 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
   const fittedTimeframeRef = useRef<Timeframe | null>(null);
   const renderStateRef = useRef<RenderState | null>(null);
   const [shapes, setShapes] = useState<Shape[]>([]);
+  const [panelMode, setPanelMode] = useState<'none' | 'ai' | 'trade'>('none');
+  const [copiedTrade, setCopiedTrade] = useState(false);
 
   const candles = useStore(selectActiveCandles);
   const marketStatus = useStore((state) => state.marketStatus);
@@ -173,11 +207,17 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
   const dailyCandles = useStore((state) => state.candlesByTimeframe.D1 ?? []);
   const chartCandles = candles;
   const signals = useStore((state) => state.signals);
+  const noTrades = useStore((state) => state.noTrades);
   const overlays = useStore((state) => state.overlays);
   const activeTimeframe = useStore((state) => state.activeTimeframe);
   const setActiveTimeframe = useStore((state) => state.setActiveTimeframe);
   const toggleOverlay = useStore((state) => state.toggleOverlay);
   const selectedSignal = useStore(selectSelectedSignal);
+  const activeSignal = useMemo(
+    () => selectedSignal ?? signals.find((s) => s.timeframe === activeTimeframe) ?? signals[0] ?? null,
+    [selectedSignal, signals, activeTimeframe],
+  );
+  const latestTrail = useMemo(() => supertrendBands(chartCandles).latest, [chartCandles]);
 
   // Load persisted drawings for the symbol once on mount.
   const loadDrawings = useDrawingsStore((s) => s.load);
@@ -300,16 +340,22 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
       upColor: '#16c784', downColor: '#ea3943', borderVisible: false,
       wickUpColor: '#16c784', wickDownColor: '#ea3943', priceLineVisible: false,
     });
-    const line = (color: string) => chart.addLineSeries({
-      color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
+    const line = (color: string, width: 1 | 2 = 1, stepped = false) => chart.addLineSeries({
+      color,
+      lineWidth: width,
+      lineType: stepped ? LineType.WithSteps : LineType.Simple,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
     });
     seriesRef.current = {
       candle,
-      ema9: line(EMA_COLORS['9']),
-      ema21: line(EMA_COLORS['21']),
-      ema50: line(EMA_COLORS['50']),
-      ema200: line(EMA_COLORS['200']),
-      supertrend: line('#26c6da'),
+      ema9: line(EMA_COLORS['9'], 1),
+      ema21: line(EMA_COLORS['21'], 2),
+      ema50: line(EMA_COLORS['50'], 1),
+      ema200: line(EMA_COLORS['200'], 1),
+      bullTrail: line('#089981', 2, true),
+      bearTrail: line('#F23645', 2, true),
     };
     chartRef.current = chart;
 
@@ -388,8 +434,11 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
         }
       }
       if (overlays.supertrend) {
-        const point = supertrend(chartCandles).slice(-1)[0];
-        if (point) series.supertrend.update(point);
+        const bands = supertrendBands(chartCandles);
+        const lastBull = bands.bull[bands.bull.length - 1];
+        const lastBear = bands.bear[bands.bear.length - 1];
+        if (lastBull) series.bullTrail.update(lastBull);
+        if (lastBear) series.bearTrail.update(lastBear);
       }
       return;
     }
@@ -399,40 +448,33 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
     series.ema21.setData(overlays.emas ? ema(chartCandles, 21) : []);
     series.ema50.setData(overlays.emas ? ema(chartCandles, 50) : []);
     series.ema200.setData(overlays.emas ? ema(chartCandles, 200) : []);
-    series.supertrend.setData(overlays.supertrend ? supertrend(chartCandles) : []);
+    const trailData = overlays.supertrend ? supertrendBands(chartCandles) : { bull: [], bear: [], latest: null };
+    series.bullTrail.setData(trailData.bull);
+    series.bearTrail.setData(trailData.bear);
 
     const step = TIMEFRAME_SECONDS[activeTimeframe];
-    const lastClosedTime = chartCandles.length
-      ? chartCandles[chartCandles.length - 1].closed
-        ? chartCandles[chartCandles.length - 1].time
-        : chartCandles[chartCandles.length - 2]?.time ?? 0
+    const lastCandleInSeries = chartCandles[chartCandles.length - 1];
+    const prevCandleInSeries = chartCandles[chartCandles.length - 2];
+    const lastClosedTime = lastCandleInSeries
+      ? (lastCandleInSeries.closed !== false ? lastCandleInSeries.time : (prevCandleInSeries?.time ?? lastCandleInSeries.time))
       : 0;
     const lastClosedBoundary = lastClosedTime + step;
-    const candleTimes = new Set(chartCandles.map((candle) => candle.time));
+    const candleTimes = new Set(chartCandles.map((c) => c.time));
     const markers: SeriesMarker<UTCTimestamp>[] = chartCandles.length ? signals
       .filter((signal) => signal.time < lastClosedBoundary)
       .flatMap((signal): SeriesMarker<UTCTimestamp>[] => {
         const snapped = Math.floor(signal.time / step) * step;
-        if (snapped > lastClosedTime || !candleTimes.has(snapped)) return [];
-        return [signal.direction === 'SELL'
-          ? {
-              id: signal.id,
-              time: snapped as UTCTimestamp,
-              position: 'aboveBar',
-              color: '#F23645',
-              shape: 'arrowDown',
-              text: 'SELL',
-              size: 1.5,
-            }
-          : {
-              id: signal.id,
-              time: snapped as UTCTimestamp,
-              position: 'belowBar',
-              color: '#089981',
-              shape: 'arrowUp',
-              text: 'BUY',
-              size: 1.5,
-            }];
+        if (!candleTimes.has(snapped) || snapped > lastClosedTime) return [];
+        const isBuy = signal.direction === 'BUY';
+        return [{
+          id: signal.id,
+          time: snapped as UTCTimestamp,
+          position: isBuy ? 'belowBar' : 'aboveBar',
+          color: isBuy ? '#089981' : '#F23645',
+          shape: isBuy ? 'arrowUp' : 'arrowDown',
+          text: isBuy ? 'Buy' : 'Sell',
+          size: 1.5,
+        }];
       })
       .sort((a, b) => (a.time as number) - (b.time as number)) : [];
     series.candle.setMarkers(markers);
@@ -478,23 +520,33 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
     };
   }, [fibKey, overlays.fibonacci, activeTimeframe, chartCandles.length]);
 
-  // Selected signal SL / TP levels.
+  // Active signal Entry / SL / TP1 / TP2 + live Trail stop horizontal lines & Y-axis tags.
   useEffect(() => {
     const series = seriesRef.current?.candle;
     removePriceLines(series, priceLinesRef.current);
     priceLinesRef.current = [];
-    if (!series || !selectedSignal) return;
-    const levels: Array<{ price: number; title: string; color: string }> = [
-      { price: selectedSignal.sl, title: 'SL', color: '#ea3943' },
-      { price: selectedSignal.tp1, title: 'TP1', color: '#16c784' },
-      { price: selectedSignal.tp2, title: 'TP2', color: '#16c784' },
-      { price: selectedSignal.tp3, title: 'TP3', color: '#16c784' },
-    ];
+    if (!series) return;
+    const levels: Array<{ price: number; title: string; color: string }> = [];
+    if (activeSignal) {
+      levels.push(
+        { price: activeSignal.tp2, title: 'TP2', color: '#089981' },
+        { price: activeSignal.tp1, title: 'TP1', color: '#089981' },
+        { price: activeSignal.entry, title: 'Entry', color: '#0EA5E9' },
+        { price: activeSignal.sl, title: 'SL', color: '#F23645' },
+      );
+    }
+    if (latestTrail && latestTrail.price > 0) {
+      levels.push({
+        price: latestTrail.price,
+        title: latestTrail.trend === 1 ? 'Trail stop ▲' : 'Trail stop ▼',
+        color: latestTrail.trend === 1 ? '#089981' : '#F23645',
+      });
+    }
     priceLinesRef.current = levels.map((level) => series.createPriceLine({
       price: level.price,
       color: level.color,
       lineWidth: 1,
-      lineStyle: LineStyle.Dashed,
+      lineStyle: LineStyle.Dotted,
       axisLabelVisible: true,
       title: level.title,
     }));
@@ -502,7 +554,15 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
       removePriceLines(series, priceLinesRef.current);
       priceLinesRef.current = [];
     };
-  }, [selectedSignal?.id, selectedSignal?.sl, selectedSignal?.tp1, selectedSignal?.tp2, selectedSignal?.tp3, selectedSignal?.timeframe]);
+  }, [
+    activeSignal?.id,
+    activeSignal?.entry,
+    activeSignal?.sl,
+    activeSignal?.tp1,
+    activeSignal?.tp2,
+    latestTrail?.price,
+    latestTrail?.trend,
+  ]);
 
   const lastPrice = marketStatus?.price && marketStatus.price > 0
     ? marketStatus.price
@@ -518,37 +578,83 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
   const noDataReason = wsStatus === 'closed'
     ? 'No data: backend offline'
     : marketStatus?.reason ?? 'No data: waiting for a live tick';
+  const latestNoTrade = noTrades.find((n) => n.timeframe === activeTimeframe) ?? noTrades[0] ?? null;
+
+  const activeRisk = activeSignal ? Math.abs(activeSignal.entry - activeSignal.sl) : 0;
+  const activeRR = activeSignal
+    ? (activeSignal.rr > 0
+        ? activeSignal.rr
+        : activeRisk > 0
+          ? Math.abs(activeSignal.tp1 - activeSignal.entry) / activeRisk
+          : 0)
+    : 0;
+  const tp2RR = activeSignal && activeRisk > 0 ? Math.abs(activeSignal.tp2 - activeSignal.entry) / activeRisk : 0;
+
+  const handleCopyTrade = () => {
+    if (!activeSignal) return;
+    const text = `XAUUSD ${activeSignal.direction} (${activeSignal.timeframe}) | Entry: ${formatPrice(activeSignal.entry)} | SL: ${formatPrice(activeSignal.sl)} | TP1: ${formatPrice(activeSignal.tp1)} | TP2: ${formatPrice(activeSignal.tp2)} | TP3: ${formatPrice(activeSignal.tp3)} | R:R 1:${activeRR.toFixed(1)}`;
+    navigator.clipboard?.writeText(text).then(() => {
+      setCopiedTrade(true);
+      window.setTimeout(() => setCopiedTrade(false), 2000);
+    }).catch(() => {});
+  };
 
   return (
     <section className="panel overflow-hidden">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-3 py-2.5 sm:px-4">
-        <div className="flex items-center gap-3">
-          <span className="text-sm font-semibold tracking-wide text-fg">XAUUSD</span>
-          <span className="font-mono text-sm text-muted">{lastPrice > 0 ? formatPrice(lastPrice) : '—'}</span>
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2.5 sm:px-4">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="inline-flex items-center rounded-md border border-gold/30 bg-gold/10 px-2 py-0.5 text-[11px] font-bold tracking-wide text-gold">
+            XAUUSD • GOLD • {TF_SHORT_LABELS[activeTimeframe]}
+          </span>
+          <span className="font-mono text-sm font-semibold text-fg">{lastPrice > 0 ? formatPrice(lastPrice) : '—'}</span>
           <span className={`font-mono text-xs ${change >= 0 ? 'text-bull' : 'text-bear'}`}>
             {change > 0 ? '+' : ''}{change.toFixed(2)} ({changePct > 0 ? '+' : ''}{changePct.toFixed(2)}%)
           </span>
-          <span className="font-mono text-[9px] text-muted">{updatedAt ? `updated ${updatedAt}` : 'no tick'}</span>
+          <span className="hidden font-mono text-[10px] text-muted xl:inline">{updatedAt ? `updated ${updatedAt}` : 'no tick'}</span>
           <RecommendationBadge timeframe={activeTimeframe} />
         </div>
-        <div className="flex items-center gap-1 rounded-lg border border-line bg-elevated/70 p-0.5">
-          {TIMEFRAMES.map((tf) => (
-            <button
-              key={tf}
-              type="button"
-              onClick={() => setActiveTimeframe(tf)}
-              className={`rounded-md px-2 py-1 font-mono text-[11px] font-semibold transition-colors ${
-                tf === activeTimeframe ? 'bg-gold/20 text-gold' : 'text-muted hover:bg-white/5 hover:text-fg'
-              }`}
-              aria-pressed={tf === activeTimeframe}
-            >
-              {tf}
-            </button>
-          ))}
+
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="hidden rounded-full border border-line bg-elevated/80 px-2.5 py-1 text-[10px] font-medium text-muted lg:inline-flex">
+            Manual scan • Your Target Range • Desk sizes from structure
+          </span>
+          <div className="flex items-center gap-1 rounded-lg border border-line bg-elevated/70 p-0.5">
+            {TIMEFRAMES.map((tf) => (
+              <button
+                key={tf}
+                type="button"
+                onClick={() => setActiveTimeframe(tf)}
+                className={`rounded-md px-2 py-1 font-mono text-[11px] font-semibold transition-colors ${
+                  tf === activeTimeframe ? 'bg-gold/20 text-gold' : 'text-muted hover:bg-white/5 hover:text-fg'
+                }`}
+                aria-pressed={tf === activeTimeframe}
+              >
+                {TF_SHORT_LABELS[tf]}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => setPanelMode((m) => (m === 'ai' ? 'none' : 'ai'))}
+            className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+              panelMode === 'ai' ? 'border-gold bg-gold/20 text-gold' : 'border-line bg-elevated text-fg hover:border-gold/50'
+            }`}
+          >
+            <Sparkles size={12} /> Ask AI
+          </button>
+          <button
+            type="button"
+            onClick={() => setPanelMode((m) => (m === 'trade' ? 'none' : 'trade'))}
+            className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+              panelMode === 'trade' ? 'border-bull bg-bull/20 text-bull' : 'border-bull/40 bg-bull/10 text-bull hover:bg-bull/20'
+            }`}
+          >
+            Trade
+          </button>
         </div>
       </header>
 
-      <div className="relative h-[360px] w-full sm:h-[440px] xl:h-[520px]">
+      <div className="relative h-[380px] w-full sm:h-[460px] xl:h-[540px]">
         <div ref={containerRef} className="absolute inset-0" />
         <DrawingToolbar symbol="XAUUSD" />
         <DrawingLayer chart={chartRef} series={seriesRef} container={containerRef} candles={chartCandles} />
@@ -568,6 +674,146 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
             />
           ))}
         </svg>
+
+        {/* Live Signal Info Card (Right-Side Overlay near latest candle) */}
+        <aside
+          aria-label="Live Signal Info Card"
+          className="absolute right-20 top-3 z-20 w-56 rounded-lg border border-line/90 bg-bg/92 p-3 shadow-lg backdrop-blur-md"
+        >
+          {activeSignal ? (
+            <>
+              <div className="flex items-center justify-between gap-2 border-b border-line pb-1.5">
+                <span className={`text-xs font-extrabold tracking-wide ${activeSignal.direction === 'BUY' ? 'text-[#089981]' : 'text-[#F23645]'}`}>
+                  SIGNAL: {activeSignal.direction} (XAU/USD)
+                </span>
+              </div>
+              <dl className="mt-2 space-y-1 font-mono text-[11px]">
+                <div className="flex justify-between">
+                  <dt className="text-muted">Entry:</dt>
+                  <dd className="font-semibold text-[#0EA5E9]">{formatPrice(activeSignal.entry)}</dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-muted">TP1:</dt>
+                  <dd className="font-semibold text-[#089981]">{formatPrice(activeSignal.tp1)}</dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-muted">TP2:</dt>
+                  <dd className="font-semibold text-[#089981]">{formatPrice(activeSignal.tp2)}</dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-muted">SL:</dt>
+                  <dd className="font-semibold text-[#F23645]">{formatPrice(activeSignal.sl)}</dd>
+                </div>
+                <div className="flex justify-between border-t border-line pt-1">
+                  <dt className="text-muted">Risk/Reward:</dt>
+                  <dd className="font-bold text-gold">
+                    1:{activeRR.toFixed(1)}{tp2RR > activeRR ? ` (1:${tp2RR.toFixed(1)})` : ''}
+                  </dd>
+                </div>
+              </dl>
+              <div className="mt-1.5 flex items-center justify-between text-[10px] text-muted">
+                <span>{activeSignal.timeframe} · {activeSignal.status}</span>
+                {latestTrail && (
+                  <span className={latestTrail.trend === 1 ? 'text-[#089981]' : 'text-[#F23645]'}>
+                    Trail {formatPrice(latestTrail.price)}
+                  </span>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="border-b border-line pb-1.5 text-xs font-extrabold tracking-wide text-muted">
+                SIGNAL: HOLD (XAU/USD)
+              </div>
+              <p className="mt-2 text-[11px] text-muted">
+                Waiting for closed-candle confluence setup on {TF_SHORT_LABELS[activeTimeframe]}.
+              </p>
+              {latestTrail && (
+                <div className="mt-2 flex justify-between font-mono text-[11px]">
+                  <span className="text-muted">Trail stop:</span>
+                  <span className={latestTrail.trend === 1 ? 'text-[#089981]' : 'text-[#F23645]'}>
+                    {formatPrice(latestTrail.price)}
+                  </span>
+                </div>
+              )}
+            </>
+          )}
+        </aside>
+
+        {/* Ask AI / Trade Overlay Drawer */}
+        {panelMode !== 'none' && (
+          <div className="absolute left-14 top-3 z-30 w-72 rounded-lg border border-line bg-panel/95 p-3 shadow-xl backdrop-blur-md">
+            <div className="flex items-center justify-between border-b border-line pb-1.5">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-fg">
+                <Bot size={13} className="text-gold" />
+                {panelMode === 'ai' ? 'AI Market Rationale' : 'MT5 Trade Ticket (Read-Only)'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPanelMode('none')}
+                className="text-muted hover:text-fg"
+                aria-label="Close panel"
+              >
+                <X size={13} />
+              </button>
+            </div>
+            {panelMode === 'ai' ? (
+              <div className="mt-2 space-y-1.5 text-[11px] text-muted">
+                {activeSignal ? (
+                  <>
+                    <div className="font-semibold text-fg">
+                      Latest {activeSignal.direction} ({activeSignal.timeframe}) · {activeSignal.signalLevel} · {activeSignal.confluence.toFixed(0)}% conf
+                    </div>
+                    <ul className="list-disc space-y-0.5 pl-4 text-fg/90">
+                      {(activeSignal.reasons ?? []).slice(0, 4).map((r, idx) => (
+                        <li key={idx}>{r}</li>
+                      ))}
+                    </ul>
+                  </>
+                ) : latestNoTrade ? (
+                  <>
+                    <div className="font-semibold text-warn">
+                      Current stance: HOLD ({latestNoTrade.confluence.toFixed(1)}% conf, {latestNoTrade.mlConfidence.toFixed(0)}% ML)
+                    </div>
+                    <ul className="list-disc space-y-0.5 pl-4 text-fg/90">
+                      {latestNoTrade.reasons.slice(0, 4).map((r, idx) => (
+                        <li key={idx}>{r}</li>
+                      ))}
+                    </ul>
+                  </>
+                ) : (
+                  <p>Waiting for next closed-candle evaluation.</p>
+                )}
+              </div>
+            ) : (
+              <div className="mt-2 space-y-2 text-[11px]">
+                {activeSignal ? (
+                  <>
+                    <div className="rounded border border-line bg-elevated p-2 font-mono text-[11px] text-fg">
+                      <div>Action: {activeSignal.direction} XAUUSD ({activeSignal.timeframe})</div>
+                      <div>Entry: {formatPrice(activeSignal.entry)}</div>
+                      <div>SL: {formatPrice(activeSignal.sl)}</div>
+                      <div>TP1: {formatPrice(activeSignal.tp1)} · TP2: {formatPrice(activeSignal.tp2)}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCopyTrade}
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-gold/40 bg-gold/15 px-2 py-1.5 font-semibold text-gold hover:bg-gold/25"
+                    >
+                      <Copy size={12} /> {copiedTrade ? 'Copied MT5 levels!' : 'Copy for MT5'}
+                    </button>
+                  </>
+                ) : (
+                  <p className="text-muted">No active signal levels available yet.</p>
+                )}
+                <p className="text-[10px] text-muted">
+                  Educational analysis only. No automatic order execution.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
         {!chartCandles.length && (
           <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center text-sm text-muted">
             <span className="rounded-lg border border-line bg-panel/90 px-3 py-2 text-center font-mono text-xs">

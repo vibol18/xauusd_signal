@@ -144,7 +144,7 @@ export function SignalFeed() {
               {signal.signalLevel && (
                 <div className="mt-1 text-[10px]">
                   <span className={levelTone.text}>
-                    {LEVEL_LABELS[signal.signalLevel as SignalLevel]} {signal.signalLevel}
+                    {LEVEL_LABELS[signal.signalLevel as SignalLevel] ?? signal.signalLevel}
                   </span>
                 </div>
               )}

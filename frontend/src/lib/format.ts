@@ -17,7 +17,7 @@ export function formatPips(value: number): string {
 }
 
 export function pipsBetween(entry: number, target: number, direction: Direction): number {
-  return Math.abs(target - entry) * PIPS_PER_DOLLAR * (direction === 'BUY' ? 1 : -1);
+  return (target - entry) * PIPS_PER_DOLLAR * (direction === 'BUY' ? 1 : -1);
 }
 
 export function formatTime(seconds: number, withSeconds = false): string {

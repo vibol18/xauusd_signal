@@ -119,8 +119,10 @@ class SocketManager {
       this.lastActivity = Date.now();
       const message = this.parse(typeof event.data === 'string' ? event.data : '');
       if (!message) return;
-      if (message.ts < this.lastTs) return; // drop stale/replayed frames (equal-ms frames are valid)
-      this.lastTs = message.ts;
+      if ((message.type === 'price' || message.type === 'tick') && message.ts < this.lastTs - 5000) return;
+      if (message.type === 'price' || message.type === 'tick') {
+        this.lastTs = Math.max(this.lastTs, message.ts);
+      }
       this.messageListeners.forEach((listener) => listener(message));
     };
 

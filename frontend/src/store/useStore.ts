@@ -289,7 +289,10 @@ export const useStore = create<AppState>((set, get) => ({
         const bucket = Math.floor(tick.time / step) * step;
         const last = candles[candles.length - 1];
         if (!last || bucket > last.time) {
-          candles = [...candles, {
+          const closedPrev = last && !last.closed
+            ? [...candles.slice(0, -1), { ...last, closed: true }]
+            : candles;
+          candles = [...closedPrev, {
             symbol: tick.symbol || 'XAUUSD', timeframe: tf, time: bucket,
             open: last?.close ?? price, high: Math.max(last?.close ?? price, price),
             low: Math.min(last?.close ?? price, price), close: price,
@@ -334,7 +337,7 @@ export const useStore = create<AppState>((set, get) => ({
         ? state.signals.map((item) => item.id === signal.id ? signal : item)
         : [signal, ...state.signals];
       signals.sort((a, b) => b.time - a.time);
-      signals.splice(120);
+      signals.splice(500);
 
       // Notify: toast + sound + browser notification for new active signals
       const level = (signal.signalLevel || 'STRONG') as SignalLevel;
@@ -347,12 +350,12 @@ export const useStore = create<AppState>((set, get) => ({
       const matchConf = signal.confidence >= minConf;
 
       // Only notify for OPEN signals (new entries)
+      let nextToasts = state.toasts;
       if (signal.status === 'OPEN' && matchTf && matchLevel && matchConf) {
         const tone = signal.direction === 'BUY' ? 'bull' : 'bear';
         const title = `${signal.direction} ${level} signal · ${signal.timeframe}`;
         const body = `Entry ${formatPrice(signal.entry)} | SL ${formatPrice(signal.sl)} | TP1 ${formatPrice(signal.tp1)}`;
 
-        // Push toast
         const toast: Toast = {
           id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
           title,
@@ -360,7 +363,7 @@ export const useStore = create<AppState>((set, get) => ({
           tone,
           level,
         };
-        state.pushToast(toast);
+        nextToasts = [...state.toasts, toast].slice(-4);
 
         // Play sound (via stored preference)
         if (state.prefs.channels.browserSound) {
@@ -379,7 +382,11 @@ export const useStore = create<AppState>((set, get) => ({
         }
       }
 
-      return { signals };
+      return {
+        signals,
+        selectedSignalId: state.selectedSignalId ?? signal.id,
+        toasts: nextToasts,
+      };
     }),
 
   updateSignalStatus: (id, status, outcomePips) =>
@@ -389,7 +396,7 @@ export const useStore = create<AppState>((set, get) => ({
       ),
     })),
 
-  setSignals: (signals) => set({ signals: [...signals].sort((a, b) => b.time - a.time).slice(0, 120) }),
+  setSignals: (signals) => set({ signals: [...signals].sort((a, b) => b.time - a.time).slice(0, 500) }),
 
   applyNoTrade: (noTrade) =>
     set((state) => {

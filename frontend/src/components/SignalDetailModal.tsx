@@ -47,13 +47,17 @@ function DetailContent({ signal, onClose }: { signal: Signal; onClose: () => voi
     };
   }, [onClose]);
 
+  const riskPips1 = Math.max(1, Math.abs(signal.tp1 - signal.entry) * 100);
+  const riskPips2 = Math.max(riskPips1, Math.abs(signal.tp2 - signal.entry) * 100);
+  const riskPips3 = Math.max(riskPips2, Math.abs(signal.tp3 - signal.entry) * 100);
+  const closedWin = signal.status === 'CLOSED' && signal.outcomePips > 0;
   const timeline = [
     { label: 'Signal created', done: true, dot: 'bg-info' },
     { label: 'Entry observed', done: true, dot: 'bg-info' },
-    { label: 'TP1 reached', done: ['TP1', 'TP2', 'TP3'].includes(signal.status), dot: 'bg-bull' },
-    { label: 'TP2 reached', done: ['TP2', 'TP3'].includes(signal.status), dot: 'bg-bull' },
-    { label: 'TP3 reached', done: signal.status === 'TP3', dot: 'bg-bull' },
-    { label: 'Stop loss hit', done: signal.status === 'SL', dot: 'bg-bear' },
+    { label: 'TP1 reached', done: ['TP1', 'TP2', 'TP3'].includes(signal.status) || closedWin, dot: 'bg-bull' },
+    { label: 'TP2 reached', done: ['TP2', 'TP3'].includes(signal.status) || (closedWin && signal.outcomePips >= riskPips2 - 1), dot: 'bg-bull' },
+    { label: 'TP3 reached', done: signal.status === 'TP3' || (closedWin && signal.outcomePips >= riskPips3 - 1), dot: 'bg-bull' },
+    { label: 'Stop loss hit', done: signal.status === 'SL' || (signal.status === 'CLOSED' && signal.outcomePips < 0), dot: 'bg-bear' },
   ];
 
   return (
