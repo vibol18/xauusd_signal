@@ -9,16 +9,16 @@ import {
   type IChartApi,
   type IPriceLine,
   type ISeriesApi,
-  type LineData,
   type MouseEventParams,
   type SeriesMarker,
   type UTCTimestamp,
-  type WhitespaceData,
 } from 'lightweight-charts';
 import { Activity, Bot, CandlestickChart, Copy, Layers3, Sparkles, TrendingUp, X } from 'lucide-react';
-import { TIMEFRAME_SECONDS, TIMEFRAMES, type Candle, type Signal, type Timeframe } from '@/types';
+import { TIMEFRAME_SECONDS, TIMEFRAMES, type Candle, type Timeframe } from '@/types';
 import { formatPrice } from '@/lib/format';
-import { selectActiveCandles, selectSelectedSignal, useStore, type OverlayKey } from '@/store/useStore';
+import { computeEma, type GoldChartSignal } from '@/lib/goldSignals';
+import { useGoldSignals } from '@/hooks/useGoldSignals';
+import { selectActiveCandles, useStore, type OverlayKey } from '@/store/useStore';
 import { useDrawingsStore } from '@/store/useDrawingsStore';
 import { DrawingLayer } from '@/components/chart/DrawingLayer';
 import { DrawingToolbar } from '@/components/chart/DrawingToolbar';
@@ -43,8 +43,6 @@ interface ChartSeries {
   bullTrail: ISeriesApi<'Line'>;
   bearTrail: ISeriesApi<'Line'>;
 }
-
-type TrailPoint = LineData | WhitespaceData;
 
 interface Shape {
   x: number;
@@ -77,66 +75,6 @@ const EMA_COLORS: Record<'9' | '21' | '50' | '200', string> = {
   '50': '#b47cf0',
   '200': '#e0e6f2',
 };
-
-function ema(candles: Candle[], period: number): LineData[] {
-  if (candles.length < period) return [];
-  const multiplier = 2 / (period + 1);
-  let value = candles.slice(0, period).reduce((sum, c) => sum + c.close, 0) / period;
-  const result: LineData[] = [{ time: candles[period - 1].time as UTCTimestamp, value }];
-  for (let i = period; i < candles.length; i++) {
-    value = (candles[i].close - value) * multiplier + value;
-    result.push({ time: candles[i].time as UTCTimestamp, value });
-  }
-  return result;
-}
-
-interface TrailComputation {
-  bull: TrailPoint[];
-  bear: TrailPoint[];
-  latest: { price: number; trend: 1 | -1 } | null;
-}
-
-function supertrendBands(candles: Candle[], period = 10, multiplier = 3): TrailComputation {
-  if (candles.length < period + 1) return { bull: [], bear: [], latest: null };
-  let atr = 0;
-  let previousClose = candles[0].close;
-  let finalUpper = 0;
-  let finalLower = 0;
-  let trend: 1 | -1 = 1;
-  const bull: TrailPoint[] = [];
-  const bear: TrailPoint[] = [];
-  let latest: { price: number; trend: 1 | -1 } | null = null;
-  for (let i = 0; i < candles.length; i++) {
-    const candle = candles[i];
-    const trueRange = Math.max(
-      candle.high - candle.low,
-      Math.abs(candle.high - previousClose),
-      Math.abs(candle.low - previousClose),
-    );
-    atr = i === 0 ? trueRange : (atr * (period - 1) + trueRange) / period;
-    const basic = (candle.high + candle.low) / 2;
-    let upper = basic + multiplier * atr;
-    let lower = basic - multiplier * atr;
-    if (finalUpper && candle.close > finalUpper) trend = 1;
-    else if (finalLower && candle.close < finalLower) trend = -1;
-    if (trend === 1 && lower < finalLower) lower = finalLower;
-    if (trend === -1 && upper > finalUpper) upper = finalUpper;
-    finalUpper = upper;
-    finalLower = lower;
-    const t = candle.time as UTCTimestamp;
-    const stopPrice = trend === 1 ? lower : upper;
-    if (trend === 1) {
-      bull.push({ time: t, value: lower });
-      bear.push({ time: t });
-    } else {
-      bull.push({ time: t });
-      bear.push({ time: t, value: upper });
-    }
-    latest = { price: stopPrice, trend };
-    previousClose = candle.close;
-  }
-  return { bull, bear, latest };
-}
 
 function pivotLevels(candles: Candle[], currentPrice: number): number[] {
   const window = candles.slice(-100);
@@ -186,7 +124,7 @@ interface RenderState {
   activeTimeframe: Timeframe;
   emas: boolean;
   supertrend: boolean;
-  signals: Signal[];
+  chartSignals: GoldChartSignal[];
 }
 
 export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelectSignal: (id: string) => void }) {
@@ -212,12 +150,11 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
   const activeTimeframe = useStore((state) => state.activeTimeframe);
   const setActiveTimeframe = useStore((state) => state.setActiveTimeframe);
   const toggleOverlay = useStore((state) => state.toggleOverlay);
-  const selectedSignal = useStore(selectSelectedSignal);
-  const activeSignal = useMemo(
-    () => selectedSignal ?? signals.find((s) => s.timeframe === activeTimeframe) ?? signals[0] ?? null,
-    [selectedSignal, signals, activeTimeframe],
-  );
-  const latestTrail = useMemo(() => supertrendBands(chartCandles).latest, [chartCandles]);
+  const selectedSignalId = useStore((state) => state.selectedSignalId);
+
+  const goldSignals = useGoldSignals(chartCandles, activeTimeframe, signals, selectedSignalId);
+  const activeSignal = goldSignals.latestSignal;
+  const latestTrail = goldSignals.trailBands.latest;
 
   // Load persisted drawings for the symbol once on mount.
   const loadDrawings = useDrawingsStore((s) => s.load);
@@ -225,8 +162,20 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
     void loadDrawings('XAUUSD');
   }, [loadDrawings]);
 
-  const dataRef = useRef({ candles: chartCandles, signals, overlays, activeTimeframe, onSelectSignal });
-  dataRef.current = { candles: chartCandles, signals, overlays, activeTimeframe, onSelectSignal };
+  const dataRef = useRef({
+    candles: chartCandles,
+    signals: goldSignals.signals,
+    overlays,
+    activeTimeframe,
+    onSelectSignal,
+  });
+  dataRef.current = {
+    candles: chartCandles,
+    signals: goldSignals.signals,
+    overlays,
+    activeTimeframe,
+    onSelectSignal,
+  };
 
   const drawShapes = useCallback(() => {
     const chart = chartRef.current;
@@ -365,7 +314,7 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
       const current = dataRef.current;
       const step = TIMEFRAME_SECONDS[current.activeTimeframe];
       const matches = current.signals
-        .filter((signal) => signal.timeframe === current.activeTimeframe)
+        .filter((signal) => signal.timeframe === current.activeTimeframe && signal.source === 'engine')
         .map((signal) => ({ signal, distance: Math.abs(signal.time - clickedTime) }))
         .filter((match) => match.distance <= step * 3)
         .sort((a, b) => a.distance - b.distance);
@@ -418,7 +367,7 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
       && previous.activeTimeframe === activeTimeframe
       && previous.emas === overlays.emas
       && previous.supertrend === overlays.supertrend
-      && previous.signals === signals;
+      && previous.chartSignals === goldSignals.signals;
 
     if (incremental) {
       // Only the in-progress bar changed: update series in place instead of
@@ -429,14 +378,13 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
           [series.ema9, 9], [series.ema21, 21], [series.ema50, 50], [series.ema200, 200],
         ];
         for (const [api, period] of points) {
-          const point = ema(chartCandles, period).slice(-1)[0];
+          const point = computeEma(chartCandles, period).slice(-1)[0];
           if (point) api.update(point);
         }
       }
       if (overlays.supertrend) {
-        const bands = supertrendBands(chartCandles);
-        const lastBull = bands.bull[bands.bull.length - 1];
-        const lastBear = bands.bear[bands.bear.length - 1];
+        const lastBull = goldSignals.trailBands.bull[goldSignals.trailBands.bull.length - 1];
+        const lastBear = goldSignals.trailBands.bear[goldSignals.trailBands.bear.length - 1];
         if (lastBull) series.bullTrail.update(lastBull);
         if (lastBear) series.bearTrail.update(lastBear);
       }
@@ -444,13 +392,12 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
     }
 
     series.candle.setData(candleData);
-    series.ema9.setData(overlays.emas ? ema(chartCandles, 9) : []);
-    series.ema21.setData(overlays.emas ? ema(chartCandles, 21) : []);
-    series.ema50.setData(overlays.emas ? ema(chartCandles, 50) : []);
-    series.ema200.setData(overlays.emas ? ema(chartCandles, 200) : []);
-    const trailData = overlays.supertrend ? supertrendBands(chartCandles) : { bull: [], bear: [], latest: null };
-    series.bullTrail.setData(trailData.bull);
-    series.bearTrail.setData(trailData.bear);
+    series.ema9.setData(overlays.emas ? computeEma(chartCandles, 9) : []);
+    series.ema21.setData(overlays.emas ? goldSignals.trendMa : []);
+    series.ema50.setData(overlays.emas ? computeEma(chartCandles, 50) : []);
+    series.ema200.setData(overlays.emas ? computeEma(chartCandles, 200) : []);
+    series.bullTrail.setData(overlays.supertrend ? goldSignals.trailBands.bull : []);
+    series.bearTrail.setData(overlays.supertrend ? goldSignals.trailBands.bear : []);
 
     const step = TIMEFRAME_SECONDS[activeTimeframe];
     const lastCandleInSeries = chartCandles[chartCandles.length - 1];
@@ -460,8 +407,9 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
       : 0;
     const lastClosedBoundary = lastClosedTime + step;
     const candleTimes = new Set(chartCandles.map((c) => c.time));
-    const markers: SeriesMarker<UTCTimestamp>[] = chartCandles.length ? signals
+    const markers: SeriesMarker<UTCTimestamp>[] = chartCandles.length ? goldSignals.signals
       .filter((signal) => signal.time < lastClosedBoundary)
+      .slice(-25)
       .flatMap((signal): SeriesMarker<UTCTimestamp>[] => {
         const snapped = Math.floor(signal.time / step) * step;
         if (!candleTimes.has(snapped) || snapped > lastClosedTime) return [];
@@ -493,10 +441,10 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
       activeTimeframe,
       emas: overlays.emas,
       supertrend: overlays.supertrend,
-      signals,
+      chartSignals: goldSignals.signals,
     } : null;
     drawShapes();
-  }, [candleData, chartCandles, signals, overlays.emas, overlays.supertrend, activeTimeframe, drawShapes]);
+  }, [candleData, chartCandles, goldSignals, overlays.emas, overlays.supertrend, activeTimeframe, drawShapes]);
 
   // Fibonacci retracement levels are price lines anchored on the recent swing.
   const fibKey = `${chartCandles[0]?.time ?? 0}-${chartCandles[chartCandles.length - 1]?.time ?? 0}`;
@@ -520,22 +468,31 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
     };
   }, [fibKey, overlays.fibonacci, activeTimeframe, chartCandles.length]);
 
-  // Active signal Entry / SL / TP1 / TP2 + live Trail stop horizontal lines & Y-axis tags.
+  // Active signal TP2 / TP1 / Entry / SL + Trail stop dotted lines & Y-axis tags.
   useEffect(() => {
     const series = seriesRef.current?.candle;
     removePriceLines(series, priceLinesRef.current);
     priceLinesRef.current = [];
     if (!series) return;
     const levels: Array<{ price: number; title: string; color: string }> = [];
+    const trailCoincidesWithSl = !!(
+      activeSignal &&
+      latestTrail &&
+      Math.abs(activeSignal.sl - latestTrail.price) <= 0.15
+    );
     if (activeSignal) {
       levels.push(
         { price: activeSignal.tp2, title: 'TP2', color: '#089981' },
         { price: activeSignal.tp1, title: 'TP1', color: '#089981' },
         { price: activeSignal.entry, title: 'Entry', color: '#0EA5E9' },
-        { price: activeSignal.sl, title: 'SL', color: '#F23645' },
+        {
+          price: activeSignal.sl,
+          title: trailCoincidesWithSl ? 'Trail stop ▼' : 'SL',
+          color: '#F23645',
+        },
       );
     }
-    if (latestTrail && latestTrail.price > 0) {
+    if (latestTrail && latestTrail.price > 0 && !trailCoincidesWithSl) {
       levels.push({
         price: latestTrail.price,
         title: latestTrail.trend === 1 ? 'Trail stop ▲' : 'Trail stop ▼',
@@ -580,19 +537,9 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
     : marketStatus?.reason ?? 'No data: waiting for a live tick';
   const latestNoTrade = noTrades.find((n) => n.timeframe === activeTimeframe) ?? noTrades[0] ?? null;
 
-  const activeRisk = activeSignal ? Math.abs(activeSignal.entry - activeSignal.sl) : 0;
-  const activeRR = activeSignal
-    ? (activeSignal.rr > 0
-        ? activeSignal.rr
-        : activeRisk > 0
-          ? Math.abs(activeSignal.tp1 - activeSignal.entry) / activeRisk
-          : 0)
-    : 0;
-  const tp2RR = activeSignal && activeRisk > 0 ? Math.abs(activeSignal.tp2 - activeSignal.entry) / activeRisk : 0;
-
   const handleCopyTrade = () => {
     if (!activeSignal) return;
-    const text = `XAUUSD ${activeSignal.direction} (${activeSignal.timeframe}) | Entry: ${formatPrice(activeSignal.entry)} | SL: ${formatPrice(activeSignal.sl)} | TP1: ${formatPrice(activeSignal.tp1)} | TP2: ${formatPrice(activeSignal.tp2)} | TP3: ${formatPrice(activeSignal.tp3)} | R:R 1:${activeRR.toFixed(1)}`;
+    const text = `XAUUSD ${activeSignal.direction} (${activeSignal.timeframe}) | Entry: ${formatPrice(activeSignal.entry)} | SL: ${formatPrice(activeSignal.sl)} | TP1: ${formatPrice(activeSignal.tp1)} | TP2: ${formatPrice(activeSignal.tp2)} | TP3: ${formatPrice(activeSignal.tp3)} | R:R ${activeSignal.riskReward}`;
     navigator.clipboard?.writeText(text).then(() => {
       setCopiedTrade(true);
       window.setTimeout(() => setCopiedTrade(false), 2000);
@@ -615,7 +562,7 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <span className="hidden rounded-full border border-line bg-elevated/80 px-2.5 py-1 text-[10px] font-medium text-muted lg:inline-flex">
+          <span className="hidden rounded-full border border-line bg-elevated/80 px-2.5 py-1 text-[10px] font-medium text-muted md:inline-flex">
             Manual scan • Your Target Range • Desk sizes from structure
           </span>
           <div className="flex items-center gap-1 rounded-lg border border-line bg-elevated/70 p-0.5">
@@ -678,7 +625,7 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
         {/* Live Signal Info Card (Right-Side Overlay near latest candle) */}
         <aside
           aria-label="Live Signal Info Card"
-          className="absolute right-20 top-3 z-20 w-56 rounded-lg border border-line/90 bg-bg/92 p-3 shadow-lg backdrop-blur-md"
+          className="absolute right-16 top-3 z-20 w-52 rounded-lg border border-slate-700/80 bg-[#0b1019]/88 p-3 shadow-xl backdrop-blur-md sm:right-20 sm:w-56"
         >
           {activeSignal ? (
             <>
@@ -706,13 +653,13 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
                 </div>
                 <div className="flex justify-between border-t border-line pt-1">
                   <dt className="text-muted">Risk/Reward:</dt>
-                  <dd className="font-bold text-gold">
-                    1:{activeRR.toFixed(1)}{tp2RR > activeRR ? ` (1:${tp2RR.toFixed(1)})` : ''}
-                  </dd>
+                  <dd className="font-bold text-gold">{activeSignal.riskReward}</dd>
                 </div>
               </dl>
               <div className="mt-1.5 flex items-center justify-between text-[10px] text-muted">
-                <span>{activeSignal.timeframe} · {activeSignal.status}</span>
+                <span>
+                  {activeSignal.timeframe} · {activeSignal.source === 'engine' ? (activeSignal.signalLevel || 'AI') : 'ATR/Struct'}
+                </span>
                 {latestTrail && (
                   <span className={latestTrail.trend === 1 ? 'text-[#089981]' : 'text-[#F23645]'}>
                     Trail {formatPrice(latestTrail.price)}
@@ -762,7 +709,7 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
                 {activeSignal ? (
                   <>
                     <div className="font-semibold text-fg">
-                      Latest {activeSignal.direction} ({activeSignal.timeframe}) · {activeSignal.signalLevel} · {activeSignal.confluence.toFixed(0)}% conf
+                      Latest {activeSignal.direction} ({activeSignal.timeframe}) · {activeSignal.source === 'engine' ? `${activeSignal.signalLevel ?? 'AI'} · ${(activeSignal.confluence ?? 0).toFixed(0)}% conf` : 'Structure / ATR Scan'}
                     </div>
                     <ul className="list-disc space-y-0.5 pl-4 text-fg/90">
                       {(activeSignal.reasons ?? []).slice(0, 4).map((r, idx) => (
