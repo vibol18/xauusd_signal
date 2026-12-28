@@ -72,9 +72,13 @@ def score_pivots(ctx: ConceptContext) -> ConceptScore:
     level = pivots[nearest]
     i = len(ctx.primary) - 1
     ema21 = get(ctx.indicators.ema.get("ema21"), i)
-    trend_up = ema21 > 0 and close > ema21 and get(ctx.primary.close, i - 1) < level
+    prev_close = get(ctx.primary.close, i - 1)
+    trend_up = ema21 > 0 and close > ema21 and prev_close < level
+    trend_down = ema21 > 0 and close < ema21 and prev_close > level
     if nearest.startswith("R") and trend_up:
         direction, detail = 1.0, f"Bullish breakout above pivot {nearest} at {level:.2f}"
+    elif nearest.startswith("S") and trend_down:
+        direction, detail = -1.0, f"Bearish breakdown below pivot {nearest} at {level:.2f}"
     else:
         detail = f"Price confluent with classic pivot {nearest} at {level:.2f}"
     return make_score("pivots", direction * max(25.0, 62.0 - distance * 60.0), detail)

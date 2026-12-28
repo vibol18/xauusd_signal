@@ -243,3 +243,63 @@ def test_rr_for_tp1_tp2_tp3(settings: Settings):
     # TP2 and TP3 RRs should be available and >= 1 (since they're further)
     assert signal.tp2 > signal.tp1, "TP2 should be above TP1 for BUY"
     assert signal.tp3 > signal.tp2, "TP3 should be above TP2 for BUY"
+
+
+def test_rule_probabilities_monotonic_symmetry():
+    from app.core.ml.ensemble import rule_probabilities
+
+    for c in (5.0, 15.0, 35.0, 55.0, 75.0, 95.0):
+        pos = rule_probabilities(c)
+        neg = rule_probabilities(-c)
+        assert pos[0] > pos[1], f"positive confluence {c} gave sell >= buy: {pos}"
+        assert neg[1] > neg[0], f"negative confluence {-c} gave buy >= sell: {neg}"
+        assert np.isclose(pos[0], neg[1], atol=1e-9)
+        assert np.isclose(pos[1], neg[0], atol=1e-9)
+        assert np.isclose(pos.sum(), 100.0, atol=1e-6)
+
+
+def test_no_technical_concept_unavailable_errors(settings: Settings):
+    response = Analyzer(settings=settings, classifier=FakeClassifier()).analyze(
+        _request(make_candles(180, "trend_up"))
+    )
+    bad = [
+        (b.concept, b.reason)
+        for b in response.breakdown
+        if b.concept != "multiTimeframe" and "unavailable" in b.reason.lower()
+    ]
+    assert not bad, f"Concepts returned unavailable: {bad}"
+
+
+def test_mirror_symmetry_buy_and_sell(settings: Settings):
+    candles = make_candles(180, "trend_up")
+    pivot_price = 7200.0
+    inverted = [
+        type(c)(
+            symbol=c.symbol,
+            timeframe=c.timeframe,
+            time=c.time,
+            open=pivot_price - c.open,
+            high=pivot_price - c.low,
+            low=pivot_price - c.high,
+            close=pivot_price - c.close,
+            volume=c.volume,
+            closed=c.closed,
+        )
+        for c in candles
+    ]
+    buy_res = Analyzer(settings=settings, classifier=FakeClassifier(buy=85.0, sell=5.0)).analyze(
+        _request(candles)
+    )
+    sell_res = Analyzer(settings=settings, classifier=FakeClassifier(buy=5.0, sell=85.0)).analyze(
+        _request(inverted)
+    )
+    assert buy_res.signal is not None and buy_res.signal.direction == "BUY"
+    assert sell_res.signal is not None and sell_res.signal.direction == "SELL"
+    assert np.isclose(buy_res.signal.confluence, -sell_res.signal.confluence, atol=0.5), (
+        f"Confluence asymmetric: BUY={buy_res.signal.confluence}, SELL={sell_res.signal.confluence}"
+    )
+    assert np.isclose(
+        abs(buy_res.signal.entry - buy_res.signal.sl),
+        abs(sell_res.signal.sl - sell_res.signal.entry),
+        atol=0.5,
+    )

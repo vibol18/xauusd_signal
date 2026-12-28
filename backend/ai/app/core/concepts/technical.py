@@ -66,8 +66,8 @@ def score_rsi(ctx: ConceptContext) -> ConceptScore:
     key = "momentum.rsi"
     rsi_values = ctx.indicators.rsi.get("rsi")
     i = len(ctx.primary) - 1
-    value = get(rsi_values, i)
-    if not rsi_values or value <= 0:
+    value = get(rsi_values, i, -1.0)
+    if rsi_values is None or len(rsi_values) == 0 or value < 0:
         return neutral(key, "RSI(14) needs at least 15 candles")
     from app.core.indicators.momentum import detect_divergence
 
@@ -100,8 +100,8 @@ def score_stoch_rsi(ctx: ConceptContext) -> ConceptScore:
     key = "momentum.stochRsi"
     stoch = ctx.indicators.stoch_rsi
     i = len(ctx.primary) - 1
-    k, d = get(stoch.get("k"), i), get(stoch.get("d"), i)
-    if k <= 0:
+    k, d = get(stoch.get("k"), i, -1.0), get(stoch.get("d"), i, 50.0)
+    if k < 0:
         return neutral(key, "Stochastic RSI needs more history")
     if k < 20 and k > d:
         raw, reason = 68.0, f"StochRSI K {k:.1f} > D {d:.1f} in oversold zone"
@@ -117,7 +117,8 @@ def score_bollinger(ctx: ConceptContext) -> ConceptScore:
     bb = ctx.indicators.bollinger
     i = len(ctx.primary) - 1
     percent_b = get(bb.get("percentB"), i, 0.5)
-    if not bb.get("percentB"):
+    percent_b_arr = bb.get("percentB")
+    if percent_b_arr is None or len(percent_b_arr) == 0:
         return neutral(key, "Bollinger Bands need at least 20 candles")
     squeeze = bool(get(bb.get("squeeze"), i, 0.0) > 0.5)
     close, middle = get(ctx.primary.close, i), get(bb.get("middle"), i)
@@ -139,7 +140,7 @@ def score_atr(ctx: ConceptContext) -> ConceptScore:
     atr_series = ctx.indicators.atr.get("atr")
     i = len(ctx.primary) - 1
     current = get(atr_series, i)
-    if not atr_series or current <= 0:
+    if atr_series is None or len(atr_series) == 0 or current <= 0:
         return neutral(key, "ATR(14) unavailable")
     window = [v for v in atr_series[max(0, i - 49) : i + 1] if np.isfinite(v) and v > 0]
     mean = float(np.mean(window)) if window else current

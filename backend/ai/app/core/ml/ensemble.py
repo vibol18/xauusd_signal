@@ -33,15 +33,17 @@ class EnsembleResult:
 
 
 def rule_probabilities(confluence: float) -> np.ndarray:
-    """Map signed confluence to [buy, sell, noTrade] percentages."""
-    strength = min(1.0, abs(float(confluence)) / 100.0)
+    """Map signed confluence symmetrically to [buy, sell, noTrade] percentages."""
+    c = float(confluence)
+    if abs(c) < 1e-6:
+        return np.asarray([0.0, 0.0, 100.0])
+    strength = min(1.0, abs(c) / 100.0)
     directional = min(94.0, 96.0 * (strength ** 1.15))
-    leftover = 100.0 - directional
-    if confluence > 0:
-        return np.asarray([directional, leftover * 0.3, leftover * 0.7])
-    if confluence < 0:
-        return np.asarray([leftover * 0.3, directional, leftover * 0.7])
-    return np.asarray([0.0, 0.0, 100.0])
+    opposing = min(directional * 0.35, (100.0 - directional) * 0.25)
+    no_trade = max(0.0, 100.0 - directional - opposing)
+    if c > 0:
+        return np.asarray([directional, opposing, no_trade])
+    return np.asarray([opposing, directional, no_trade])
 
 
 def _reorder_classifier(proba: np.ndarray) -> np.ndarray:

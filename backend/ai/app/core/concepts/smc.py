@@ -215,14 +215,13 @@ def score_premium_discount(ctx: ConceptContext) -> ConceptScore:
 
 def score_kill_zone(ctx: ConceptContext) -> ConceptScore:
     session = session_name(ctx.primary.last_time)
-    scores = {"LONDON": 62.0, "NEW_YORK": 62.0, "OVERLAP": 82.0, "ASIA": -12.0}
     details = {
-        "LONDON": "London kill zone 07:00-11:00 UTC: elevated volatility",
-        "NEW_YORK": "New York kill zone 12:00-16:00 UTC: elevated volatility",
-        "OVERLAP": "London/NY overlap 11:00-12:00 UTC: highest liquidity",
+        "LONDON": "London kill zone 07:00-11:00 UTC: elevated liquidity",
+        "NEW_YORK": "New York kill zone 12:00-16:00 UTC: elevated liquidity",
+        "OVERLAP": "London/NY overlap 11:00-12:00 UTC: peak liquidity",
         "ASIA": "Outside London/NY kill zones: lower liquidity",
     }
-    return make_score("smc.killZone", scores[session], details[session])
+    return neutral("smc.killZone", details[session])
 
 
 SCORERS = {

@@ -77,10 +77,29 @@ class DirectionClassifier:
         backend = self._fit(X_train, y_train)
         predictions = np.argmax(self.predict_proba(X_test), axis=1)
         accuracy = float(np.mean(predictions == y_test))
+        label_names = {-1: "SELL", 0: "HOLD", 1: "BUY"}
+        class_dist = {
+            label_names[cls]: int(np.sum(labels == cls))
+            for cls in CLASSES
+        }
+        per_class: dict[str, dict[str, float]] = {}
+        for idx, cls in enumerate(CLASSES):
+            tp = int(np.sum((predictions == idx) & (y_test == idx)))
+            fp = int(np.sum((predictions == idx) & (y_test != idx)))
+            fn = int(np.sum((predictions != idx) & (y_test == idx)))
+            prec = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+            rec = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+            per_class[label_names[cls]] = {
+                "precision": round(prec, 4),
+                "recall": round(rec, 4),
+                "support": int(np.sum(y_test == idx)),
+            }
         self.metrics = {
             "backend": backend, "accuracy": round(accuracy, 4),
             "samples": int(len(labels)), "trainSamples": int(len(y_train)),
             "testSamples": int(len(y_test)), "classes": list(CLASSES),
+            "classDistribution": class_dist,
+            "perClass": per_class,
         }
         self.version = version_string()
         return dict(self.metrics)

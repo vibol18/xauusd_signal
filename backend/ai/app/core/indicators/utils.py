@@ -81,7 +81,8 @@ def wilder_smooth(values: Values, period: int) -> np.ndarray:
     out[period - 1] = np.nanmean(arr[:period])
     for i in range(period, n):
         current = arr[i]
-        out[i] = out[i - 1] - out[i - 1] / period + (current if np.isfinite(current) else 0.0)
+        val = current if np.isfinite(current) else out[i - 1]
+        out[i] = (out[i - 1] * (period - 1) + val) / period
     return out
 
 

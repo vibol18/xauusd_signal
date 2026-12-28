@@ -41,3 +41,20 @@ def test_labels_are_bounded_and_causal_by_construction():
     assert labels.shape == close.shape
     assert set(np.unique(labels).tolist()).issubset({-1, 0, 1})
     assert labels[-1] == 0  # no forward bars available
+
+
+def test_build_feature_matrix_supports_h1_and_h4_context():
+    from app.core.indicators import compute_indicators
+    from app.core.market import BarData
+
+    candles = make_candles(120, "trend_up")
+    ctx = make_ctx(candles)
+    bars_h1 = BarData.from_candles(make_candles(80, "trend_up", timeframe="H1"), "XAUUSD", "H1")
+    bars_h4 = BarData.from_candles(make_candles(60, "trend_up", timeframe="H4"), "XAUUSD", "H4")
+    ctx.timeframes["H1"] = bars_h1
+    ctx.timeframes["H4"] = bars_h4
+    ctx.mtf_indicators["H1"] = compute_indicators(bars_h1)
+    ctx.mtf_indicators["H4"] = compute_indicators(bars_h4)
+    matrix = build_feature_matrix(ctx)
+    assert matrix.shape == (120, FEATURE_COUNT)
+    assert np.all(np.isfinite(matrix))

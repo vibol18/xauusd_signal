@@ -84,7 +84,7 @@ def score(ctx: ConceptContext, key: str = "multiTimeframe") -> ConceptScore:
     state = alignment(ctx)
     bits = [f"{name}: {layer['reason']}" for name, layer in state["layers"].items()]
     if state["conflict"]:
-        return make_score("multiTimeframe", -72.0, "MTF CONFLICT — " + " | ".join(bits))
+        return neutral("multiTimeframe", "MTF CONFLICT — " + " | ".join(bits))
     if state["bias"] == 0:
         return neutral("multiTimeframe", "MTF alignment unclear — " + " | ".join(bits))
     return make_score(

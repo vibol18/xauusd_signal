@@ -84,3 +84,19 @@ def test_ichimoku_is_causal():
     second = trend.ichimoku(high_modified, low, close)
     assert np.allclose(first["senkou_a"], second["senkou_a"], equal_nan=True)
     assert np.allclose(first["senkou_b"], second["senkou_b"], equal_nan=True)
+
+
+def test_wilder_smooth_atr_and_adx_analytic_bounds():
+    n = 120
+    close = np.full(n, 2600.0)
+    high = close + 1.0
+    low = close - 1.0
+    atr_line = volatility.atr(high, low, close, 14)
+    assert np.isclose(atr_line[-1], 2.0, atol=1e-6), f"ATR(14) inflated: {atr_line[-1]}"
+
+    # Monotonic uptrend with uniform TR should yield ADX bounded strictly in [0, 100]
+    trend_close = 2600.0 + np.arange(n) * 0.5
+    adx_out = trend.adx(trend_close + 1.5, trend_close - 0.5, trend_close, 14)
+    finite_adx = adx_out["adx"][np.isfinite(adx_out["adx"])]
+    assert finite_adx.size > 0
+    assert np.all((finite_adx >= 0.0) & (finite_adx <= 100.0)), f"ADX out of bounds: {finite_adx.max()}"

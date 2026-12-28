@@ -53,8 +53,8 @@ def news_block(ctx: ConceptContext) -> dict[str, Any]:
 def score_news(ctx: ConceptContext) -> ConceptScore:
     block = news_block(ctx)
     if block["blocked"]:
-        return make_score("fundamental.news", -100.0, block["reason"] + " — HARD BLOCK")
-    return make_score("fundamental.news", 10.0, block["reason"])
+        return neutral("fundamental.news", block["reason"] + " — HARD BLOCK")
+    return neutral("fundamental.news", block["reason"])
 
 
 def score_dxy(ctx: ConceptContext) -> ConceptScore:

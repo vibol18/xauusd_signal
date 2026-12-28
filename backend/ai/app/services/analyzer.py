@@ -133,77 +133,47 @@ class Analyzer:
 
             thresholds = confluence_module.resolve_thresholds(self.settings, context.thresholds)
             news = context_concepts.news_block(ctx)
-            gates = confluence_module.evaluate_gates(
-                conf.score, ml, news, adx, mtf_conflict, thresholds
-            )
-            why_not = list(gates.warnings)
+            cold_start_reason: str | None = None
             if len(primary) < MIN_CANDLES:
-                gates.reasons.insert(
-                    0, f"Insufficient closed candles ({len(primary)} < {MIN_CANDLES}) for a signal"
-                )
-                gates.blocked = True
+                cold_start_reason = f"Insufficient closed candles ({len(primary)} < {MIN_CANDLES}) for a signal"
                 ml = ensemble_module.EnsembleResult(
                     no_trade=100.0, model_version="cold-start"
                 )
-            if ml.direction and conf.score * ml.direction <= 0:
-                gates.reasons.append("ML direction opposes concept confluence")
-                gates.blocked = True
 
-            if gates.blocked:
-                reasons = list(gates.reasons) + list(gates.warnings)
-                reasons.extend(f"{s.concept}: {s.reason}" for s in conf.negatives[:3])
-                no_trade = NoTrade(
-                    symbol=symbol, timeframe=tf, time=primary.last_time,
-                    confluence=round(conf.score, 2), ml_confidence=round(ml.confidence, 2),
-                    evaluated_at=int(unix_time()),
-                    reasons=reasons[:10] or ["No qualifying setup"], breakdown=breakdown,
+            candidates = [
+                self._evaluate_candidate(
+                    ctx, direction, conf, ml, news, adx, mtf_conflict, thresholds,
+                    breakdown, regime_note, symbol, tf, cold_start_reason,
                 )
-                action, action_conf = _recommendation(ml, None)
+                for direction in (1, -1)
+            ]
+            passing = [c for c in candidates if c["signal"] is not None]
+            if passing:
+                winner = max(passing, key=lambda c: (c["side_ml"], c["signed_conf"]))
+                signal = winner["signal"]
+                action, action_conf = _recommendation(ml, signal.direction)
                 return AnalyzeResponse(
-                    no_trade=no_trade, breakdown=breakdown, ml=self._ml_result(ml),
+                    signal=signal, breakdown=breakdown, ml=self._ml_result(ml),
                     action=action, action_confidence=action_conf,
                     latency_ms=round((perf_counter() - started) * 1000.0, 3),
                 )
 
-            direction = ml.direction or (1 if conf.score > 0 else -1)
-            signal = self._build_signal(
-                ctx, direction, conf.score, ml, breakdown, conf.positives, why_not, symbol, tf
+            reasons: list[str] = []
+            for cand in candidates:
+                reasons.extend(cand["reasons"][:3])
+            for s in breakdown:
+                if abs(s.score) > 5 and len(reasons) < 10:
+                    reasons.append(f"{s.concept}: {s.reason}")
+            deduped_reasons = list(dict.fromkeys(reasons))[:10] or ["No qualifying setup"]
+            no_trade = NoTrade(
+                symbol=symbol, timeframe=tf, time=primary.last_time,
+                confluence=round(conf.score, 2), ml_confidence=round(ml.confidence, 2),
+                evaluated_at=int(unix_time()),
+                reasons=deduped_reasons, breakdown=breakdown,
             )
-            signal.signal_level = gates.level or "STRONG"
-            signal.risk_note = confluence_module.LEVEL_RISK_NOTES.get(signal.signal_level, "")
-            required_conf, _ = confluence_module.level_floor(gates.level or "STRONG", thresholds)
-            quality = confluence_module.evaluate_quality_gates(
-                conf.score, signal.rr, adx, mtf_conflict,
-                confluence_module.QualityThresholds(
-                    min_confluence=required_conf,
-                    min_rr=self.settings.signal_min_rr,
-                    mtf_conflict_penalty=self.settings.signal_mtf_conflict_penalty,
-                    adx_trend_min=self.settings.signal_adx_trend_min,
-                ),
-            )
-            why_not = list(why_not) + list(quality.warnings)
-            if quality.blocked:
-                reasons = list(gates.warnings) + list(quality.warnings) + list(quality.reasons)
-                reasons.extend(f"{s.concept}: {s.reason}" for s in conf.negatives[:3])
-                no_trade = NoTrade(
-                    symbol=symbol, timeframe=tf, time=primary.last_time,
-                    confluence=round(conf.score, 2), ml_confidence=round(ml.confidence, 2),
-                    evaluated_at=int(unix_time()),
-                    reasons=reasons[:10] or ["No qualifying setup"], breakdown=breakdown,
-                )
-                action, action_conf = _recommendation(ml, None)
-                return AnalyzeResponse(
-                    no_trade=no_trade, breakdown=breakdown, ml=self._ml_result(ml),
-                    action=action, action_confidence=action_conf,
-                    latency_ms=round((perf_counter() - started) * 1000.0, 3),
-                )
-            signal.why_not = why_not[:5]
-            if regime_note:
-                signal.reasons.insert(0, regime_note)
-                signal.reasons = signal.reasons[:6]
-            action, action_conf = _recommendation(ml, signal.direction)
+            action, action_conf = _recommendation(ml, None)
             return AnalyzeResponse(
-                signal=signal, breakdown=breakdown, ml=self._ml_result(ml),
+                no_trade=no_trade, breakdown=breakdown, ml=self._ml_result(ml),
                 action=action, action_confidence=action_conf,
                 latency_ms=round((perf_counter() - started) * 1000.0, 3),
             )
@@ -242,6 +212,92 @@ class Analyzer:
                 scores.append(make_score(key, 0.0, "concept not available"))
         return scores
 
+    def _evaluate_candidate(
+        self,
+        ctx: ConceptContext,
+        direction: int,
+        conf: confluence_module.ConfluenceResult,
+        ml: ensemble_module.EnsembleResult,
+        news: dict[str, Any],
+        adx: float,
+        mtf_conflict: bool,
+        thresholds: Any,
+        breakdown: list[ConceptScore],
+        regime_note: str,
+        symbol: str,
+        tf: str,
+        cold_start_reason: str | None,
+    ) -> dict[str, Any]:
+        """Evaluate BUY (+1) or SELL (-1) candidate independently through identical gates."""
+        label = "BUY" if direction > 0 else "SELL"
+        signed_conf = float(conf.score) * direction
+        side_ml = float(ml.buy if direction > 0 else ml.sell)
+        opp_ml = float(ml.sell if direction > 0 else ml.buy)
+        is_rules_only = "rules-only" in (ml.model_version or "").lower()
+        effective_score = signed_conf * direction if signed_conf > 0 else 0.0
+        gates = confluence_module.evaluate_gates(
+            effective_score, ml, news, adx, mtf_conflict, thresholds
+        )
+        block_reasons: list[str] = []
+        if cold_start_reason:
+            block_reasons.append(cold_start_reason)
+        if signed_conf <= 0:
+            block_reasons.append(f"{label} blocked: net confluence {conf.score:+.1f}% opposes {label}")
+        if not is_rules_only and opp_ml > side_ml:
+            block_reasons.append(
+                f"{label} blocked: ML {label} {side_ml:.1f}% below opposing {opp_ml:.1f}%"
+            )
+        block_reasons.extend(gates.reasons)
+        if block_reasons or gates.blocked:
+            return {
+                "direction": direction,
+                "signal": None,
+                "side_ml": side_ml,
+                "signed_conf": signed_conf,
+                "reasons": block_reasons + list(gates.warnings),
+            }
+
+        aligned = sorted(
+            (s for s in breakdown if s.score * direction > 5),
+            key=lambda item: -abs(item.score),
+        )
+        why_not = list(gates.warnings)
+        signal = self._build_signal(
+            ctx, direction, conf.score, ml, breakdown, aligned, why_not, symbol, tf
+        )
+        signal.signal_level = gates.level or "STRONG"
+        signal.risk_note = confluence_module.LEVEL_RISK_NOTES.get(signal.signal_level, "")
+        required_conf, _ = confluence_module.level_floor(gates.level or "STRONG", thresholds)
+        quality = confluence_module.evaluate_quality_gates(
+            effective_score, signal.rr, adx, mtf_conflict,
+            confluence_module.QualityThresholds(
+                min_confluence=required_conf,
+                min_rr=self.settings.signal_min_rr,
+                mtf_conflict_penalty=self.settings.signal_mtf_conflict_penalty,
+                adx_trend_min=self.settings.signal_adx_trend_min,
+            ),
+        )
+        why_not = list(why_not) + list(quality.warnings)
+        if quality.blocked:
+            return {
+                "direction": direction,
+                "signal": None,
+                "side_ml": side_ml,
+                "signed_conf": signed_conf,
+                "reasons": list(gates.warnings) + list(quality.warnings) + list(quality.reasons),
+            }
+        signal.why_not = why_not[:5]
+        if regime_note:
+            signal.reasons.insert(0, regime_note)
+            signal.reasons = signal.reasons[:6]
+        return {
+            "direction": direction,
+            "signal": signal,
+            "side_ml": side_ml,
+            "signed_conf": signed_conf,
+            "reasons": [],
+        }
+
     @staticmethod
     def _build_signal(
         ctx: ConceptContext, direction: int, confluence: float,
@@ -274,13 +330,14 @@ class Analyzer:
         tp3 = _snap_level(entry + direction * 3 * risk, snap_levels, direction, risk)
         tp2 = max(tp2, tp1 + 0.5 * risk) if direction > 0 else min(tp2, tp1 - 0.5 * risk)
         tp3 = max(tp3, tp2 + 0.5 * risk) if direction > 0 else min(tp3, tp2 - 0.5 * risk)
-        confidence = round(max(0.0, min(100.0, 0.6 * abs(confluence) + 0.4 * ml.confidence)), 2)
+        side_ml = float(ml.buy if direction > 0 else ml.sell)
+        confidence = round(max(0.0, min(100.0, 0.6 * abs(confluence) + 0.4 * side_ml)), 2)
         reasons = [f"{score.concept}: {score.reason}" for score in positives[:5]]
         blockers = list(why_not)
         blockers.extend(
             f"{score.concept}: {score.reason}"
-            for score in sorted(breakdown, key=lambda item: item.score)[:2]
-            if score.score < -5
+            for score in sorted(breakdown, key=lambda item: item.score * direction)[:2]
+            if score.score * direction < -5
         )
         return Signal(
             symbol=symbol, direction="BUY" if direction > 0 else "SELL", timeframe=timeframe,

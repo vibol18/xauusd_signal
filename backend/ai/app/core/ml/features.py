@@ -121,8 +121,9 @@ def build_feature_matrix(ctx: ConceptContext) -> np.ndarray:
         col(f"{prefix}_close_vs_ema21_atr", _aligned(times, htf_close_vs_ema21, bars.time) / atr_safe)
         col(f"{prefix}_rsi", _aligned(times, np.nan_to_num(as_array(tf_ind.rsi.get("rsi")), nan=50.0), bars.time) / 100.0)
         col(f"{prefix}_adx", _aligned(times, np.nan_to_num(as_array(tf_ind.adx.get("adx")), nan=0.0), bars.time) / 100.0)
-        col(f"{prefix}_macd_hist_atr", _aligned(times, as_array(tf_ind.macd.get("histogram")), bars.time) / atr_safe)
-        if prefix == "h4":
+        if prefix == "h1":
+            col("h1_macd_hist_atr", _aligned(times, as_array(tf_ind.macd.get("histogram")), bars.time) / atr_safe)
+        elif prefix == "h4":
             col("h4_ema9_vs_ema21_atr", _aligned(
                 times, as_array(tf_ind.ema.get("ema9")) - as_array(tf_ind.ema.get("ema21")), bars.time
             ) / atr_safe)
