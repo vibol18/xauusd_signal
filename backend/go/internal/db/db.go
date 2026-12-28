@@ -633,7 +633,8 @@ func (d *DB) GetStats(ctx context.Context) (models.Stats, error) {
 		updateBucket(stats.BySession, s.Session, pips, won, s.RR)
 		seen := map[string]bool{}
 		for _, c := range s.Breakdown {
-			if c.Concept == "" || seen[c.Concept] || c.Score <= 0 {
+			aligned := (s.Direction == "BUY" && c.Score > 0) || (s.Direction == "SELL" && c.Score < 0)
+			if c.Concept == "" || seen[c.Concept] || !aligned {
 				continue
 			}
 			seen[c.Concept] = true

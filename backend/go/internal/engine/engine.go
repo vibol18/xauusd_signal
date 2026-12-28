@@ -234,6 +234,14 @@ func (e *Engine) analyses(tf string) bool {
 
 // Run consumes closed candles until ctx is cancelled.
 func (e *Engine) Run(ctx context.Context, candles <-chan models.Candle) error {
+	e.statsMu.Lock()
+	e.running = true
+	e.statsMu.Unlock()
+	defer func() {
+		e.statsMu.Lock()
+		e.running = false
+		e.statsMu.Unlock()
+	}()
 	for {
 		select {
 		case <-ctx.Done():
