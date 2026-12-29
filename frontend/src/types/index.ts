@@ -18,7 +18,7 @@ export const TIMEFRAME_SECONDS: Record<Timeframe, number> = {
 
 export type Direction = 'BUY' | 'SELL';
 export type SignalLevel = 'STRONG' | 'MEDIUM' | 'EARLY';
-export type SignalStatus = 'OPEN' | 'TP1' | 'TP2' | 'TP3' | 'SL' | 'CLOSED' | 'EXPIRED';
+export type SignalStatus = 'PENDING' | 'OPEN' | 'TP1' | 'TP2' | 'TP3' | 'SL' | 'CLOSED' | 'EXPIRED';
 export type SessionName = 'ASIA' | 'LONDON' | 'NEW_YORK' | 'LONDON_NY_OVERLAP' | 'UNKNOWN';
 export type Impact = 'high' | 'medium' | 'low';
 
@@ -147,6 +147,17 @@ export interface ConceptPerformance {
   avgPips: number;
 }
 
+export interface DirectionStats {
+  trades: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  profitFactor: number;
+  maxDrawdownPips: number;
+  totalPips: number;
+  avgRR: number;
+}
+
 export interface Stats {
   totalSignals: number;
   wins: number;
@@ -155,9 +166,12 @@ export interface Stats {
   profitFactor: number;
   avgRR: number;
   maxDrawdownPct: number;
+  maxDrawdownPips: number;
   totalPips: number;
+  spreadSlippagePips: number;
   equityCurve: EquityPoint[];
   winLossHistory: WinLossPoint[];
+  byDirection: Record<Direction, DirectionStats>;
   timeframeStats: StatBucket[];
   sessionStats: StatBucket[];
   conceptStats: ConceptPerformance[];
@@ -203,6 +217,20 @@ export interface BacktestRequest {
   days: number;
   timeframe: Timeframe;
   initialBalance: number;
+  spreadPips?: number;
+  slippagePips?: number;
+  outOfSampleOnly?: boolean;
+}
+
+export interface BacktestDirectionSummary {
+  trades: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  profitFactor: number;
+  maxDrawdownPips: number;
+  totalPips: number;
+  netR: number;
 }
 
 export interface BacktestReport {
@@ -215,6 +243,12 @@ export interface BacktestReport {
   profitFactor: number;
   maxDrawdownPct: number;
   totalPips: number;
+  spreadPips: number;
+  slippagePips: number;
+  outOfSample: boolean;
+  trainEndTime: number;
+  oosNote: string;
+  byDirection: Record<Direction, BacktestDirectionSummary>;
   equityCurve: EquityPoint[];
 }
 
@@ -235,11 +269,12 @@ export type WSStatus = 'connecting' | 'open' | 'closed';
 export type PageKey = 'dashboard' | 'signals' | 'performance' | 'settings' | 'concepts';
 
 export const STATUS_LABEL: Record<SignalStatus, string> = {
-  OPEN: 'Open',
+  PENDING: 'Pending',
+  OPEN: 'Active',
   TP1: 'TP1 hit',
   TP2: 'TP2 hit',
   TP3: 'TP3 hit',
-  SL: 'Stopped out',
+  SL: 'SL hit',
   CLOSED: 'Closed',
   EXPIRED: 'Expired',
 };
@@ -250,6 +285,11 @@ export function statusLabel(status: SignalStatus): string {
 
 /** Static Tailwind classes so the JIT compiler keeps them. */
 export const STATUS_TONE: Record<SignalStatus, { text: string; chip: string; dot: string }> = {
+  PENDING: {
+    text: 'text-gold',
+    chip: 'border-gold/40 bg-gold/10 text-gold',
+    dot: 'bg-gold',
+  },
   OPEN: {
     text: 'text-info',
     chip: 'border-info/40 bg-info/10 text-info',

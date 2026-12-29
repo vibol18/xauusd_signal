@@ -5,6 +5,11 @@ export interface Recommendation {
   timeframe: string;
   action: RecommendationAction;
   confidence: number;
+  confluence?: number;
+  mlConfidence?: number;
+  minConfluence?: number;
+  minMlConfidence?: number;
+  meetsThresholds?: boolean;
   buy: number;
   sell: number;
   hold: number;
@@ -17,6 +22,11 @@ export const HOLD_PLACEHOLDER: Recommendation = {
   timeframe: '',
   action: 'HOLD',
   confidence: 0,
+  confluence: 0,
+  mlConfidence: 0,
+  minConfluence: 70,
+  minMlConfidence: 65,
+  meetsThresholds: false,
   buy: 0,
   sell: 0,
   hold: 100,

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { BarChart3, Gem, LayoutDashboard, LogIn, LogOut, Moon, RadioTower, Sun, TestTube2, Waves } from 'lucide-react';
 import type { PageKey } from '@/types';
-import { formatPrice } from '@/lib/format';
+import { formatPrice, formatTime } from '@/lib/format';
 import { selectActiveCandles, useStore } from '@/store/useStore';
 import { DebugPanel } from '@/components/DebugPanel';
 
@@ -49,7 +49,7 @@ export function TopBar({ page, onNavigate, onToggleTheme, onLogin, onLogout }: T
       : state === 'stale' ? 'STALE' : state === 'live' ? 'LIVE' : 'CONNECTING';
   const statusDot = statusLabel === 'LIVE' ? 'bg-bull' : statusLabel === 'CONNECTING' ? 'bg-gold' : 'bg-bear';
   const updatedAt = marketStatus?.updatedAt
-    ? new Date(marketStatus.updatedAt * 1000).toLocaleTimeString()
+    ? formatTime(marketStatus.updatedAt, true)
     : null;
   const reference = dailyCandles.length
     ? dailyCandles[dailyCandles.length - 1].open

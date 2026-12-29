@@ -173,23 +173,38 @@ type WinLossPoint struct {
 	Result string  `json:"result"`
 }
 
+// DirectionStats summarizes BUY or SELL performance independently (including spread & slippage).
+type DirectionStats struct {
+	Trades          int64   `json:"trades"`
+	Wins            int64   `json:"wins"`
+	Losses          int64   `json:"losses"`
+	WinRate         float64 `json:"winRate"`
+	ProfitFactor    float64 `json:"profitFactor"`
+	MaxDrawdownPips float64 `json:"maxDrawdownPips"`
+	TotalPips       float64 `json:"totalPips"`
+	AvgRR           float64 `json:"avgRR"`
+}
+
 // Stats is the GET /api/v1/stats response.
 type Stats struct {
-	TotalSignals   int64                 `json:"totalSignals"`
-	ClosedSignals  int64                 `json:"closedSignals"`
-	OpenSignals    int64                 `json:"openSignals"`
-	Wins           int64                 `json:"wins"`
-	Losses         int64                 `json:"losses"`
-	WinRate        float64               `json:"winRate"`
-	ProfitFactor   float64               `json:"profitFactor"`
-	AvgRR          float64               `json:"avgRR"`
-	MaxDrawdown    float64               `json:"maxDrawdown"`
-	TotalPips      float64               `json:"totalPips"`
-	EquityCurve    []EquityPoint         `json:"equityCurve"`
-	WinLossHistory []WinLossPoint        `json:"winLossHistory"`
-	ByTimeframe    map[string]StatBucket `json:"byTimeframe"`
-	BySession      map[string]StatBucket `json:"bySession"`
-	ByConcept      map[string]StatBucket `json:"byConcept"`
+	TotalSignals       int64                     `json:"totalSignals"`
+	ClosedSignals      int64                     `json:"closedSignals"`
+	OpenSignals        int64                     `json:"openSignals"`
+	Wins               int64                     `json:"wins"`
+	Losses             int64                     `json:"losses"`
+	WinRate            float64                   `json:"winRate"`
+	ProfitFactor       float64                   `json:"profitFactor"`
+	AvgRR              float64                   `json:"avgRR"`
+	MaxDrawdown        float64                   `json:"maxDrawdown"`
+	MaxDrawdownPips    float64                   `json:"maxDrawdownPips"`
+	TotalPips          float64                   `json:"totalPips"`
+	SpreadSlippagePips float64                   `json:"spreadSlippagePips"`
+	EquityCurve        []EquityPoint             `json:"equityCurve"`
+	WinLossHistory     []WinLossPoint            `json:"winLossHistory"`
+	ByDirection        map[string]DirectionStats `json:"byDirection"`
+	ByTimeframe        map[string]StatBucket     `json:"byTimeframe"`
+	BySession          map[string]StatBucket     `json:"bySession"`
+	ByConcept          map[string]StatBucket     `json:"byConcept"`
 }
 
 // EconomicEvent is an economic calendar entry.
@@ -204,10 +219,10 @@ type EconomicEvent struct {
 // IsBuy reports whether the signal is a long.
 func (s Signal) IsBuy() bool { return strings.EqualFold(s.Direction, "BUY") }
 
-// IsActive reports whether the signal can still hit SL/TP levels.
+// IsActive reports whether the signal can still enter or hit SL/TP levels.
 func (s Signal) IsActive() bool {
 	switch s.Status {
-	case StatusOpen, StatusTP1, StatusTP2, StatusTP3:
+	case StatusPending, StatusOpen, StatusTP1, StatusTP2, StatusTP3:
 		return true
 	default:
 		return false

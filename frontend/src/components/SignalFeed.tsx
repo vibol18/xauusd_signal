@@ -9,7 +9,7 @@ import {
   type Timeframe,
   type SignalLevel,
 } from '@/types';
-import { confidenceColor, formatConfidence, formatPrice, formatRelative, formatRr, formatTime, signalTone } from '@/lib/format';
+import { confidenceColor, formatConfidence, formatPrice, formatRelative, formatRRPair, formatTime, signalTone } from '@/lib/format';
 import { useStore } from '@/store/useStore';
 
 type DirectionFilter = Direction | 'ALL';
@@ -17,7 +17,7 @@ type TFFilter = Timeframe | 'ALL';
 type StatusFilter = SignalStatus | 'ALL';
 type LevelFilter = SignalLevel | 'ALL';
 
-const STATUS_OPTIONS: SignalStatus[] = ['OPEN', 'TP1', 'TP2', 'TP3', 'SL', 'CLOSED', 'EXPIRED'];
+const STATUS_OPTIONS: SignalStatus[] = ['PENDING', 'OPEN', 'TP1', 'TP2', 'TP3', 'SL', 'CLOSED', 'EXPIRED'];
 const LEVEL_TONE: Record<SignalLevel, { text: string; bg: string; border: string }> = {
   STRONG: { text: 'text-gold', bg: 'bg-gold/10', border: 'border-gold/35' },
   MEDIUM: { text: 'text-slate', bg: 'bg-slate/10', border: 'border-slate/35' },
@@ -135,7 +135,12 @@ export function SignalFeed() {
               </div>
 
               <div className="mt-2 flex items-center justify-between font-mono text-[10px] text-muted">
-                <span>RR {formatRr(signal.rr)} · {signal.session}</span>
+                <span>
+                  {(() => {
+                    const pair = formatRRPair(signal.entry, signal.sl, signal.tp1, signal.tp2);
+                    return `TP1 ${pair.tp1} · TP2 ${pair.tp2} · ${signal.session}`;
+                  })()}
+                </span>
                 <span className="inline-flex items-center gap-1"><Clock3 size={11} /> {formatTime(signal.time)} · {formatRelative(signal.time)}</span>
               </div>
               {riskNote && (

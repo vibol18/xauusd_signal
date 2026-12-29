@@ -104,7 +104,10 @@ export function DrawingToolbar({ symbol }: { symbol: string }) {
     }`;
 
   return (
-    <div className="absolute left-2 top-2 z-30 flex flex-col items-center gap-0.5 rounded-lg border border-line bg-panel/90 p-1 shadow-lg backdrop-blur">
+    <aside
+      aria-label="Drawing toolbar"
+      className="flex shrink-0 flex-row items-center gap-0.5 overflow-x-auto border-b border-line bg-panel/95 p-1 sm:flex-col sm:overflow-x-visible sm:border-b-0 sm:border-r"
+    >
       {TOOLS.map(({ tool: t, label, icon: Icon }) => (
         <button
           key={t}
@@ -168,6 +171,6 @@ export function DrawingToolbar({ symbol }: { symbol: string }) {
       <div className="mt-1 flex h-5 w-8 items-center justify-center">
         <SaveIndicator />
       </div>
-    </div>
+    </aside>
   );
 }

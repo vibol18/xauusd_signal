@@ -4,6 +4,7 @@ import {
   CrosshairMode,
   LineStyle,
   LineType,
+  TickMarkType,
   createChart,
   type CandlestickData,
   type IChartApi,
@@ -11,11 +12,12 @@ import {
   type ISeriesApi,
   type MouseEventParams,
   type SeriesMarker,
+  type Time,
   type UTCTimestamp,
 } from 'lightweight-charts';
-import { Activity, Bot, CandlestickChart, Copy, Layers3, Sparkles, TrendingUp, X } from 'lucide-react';
-import { TIMEFRAME_SECONDS, TIMEFRAMES, type Candle, type Timeframe } from '@/types';
-import { formatPrice } from '@/lib/format';
+import { Activity, Bot, CandlestickChart, Copy, Eye, EyeOff, Layers3, Sparkles, TrendingUp, X } from 'lucide-react';
+import { STATUS_LABEL, STATUS_TONE, TIMEFRAME_SECONDS, TIMEFRAMES, type Candle, type Timeframe } from '@/types';
+import { formatDateTime, formatPrice, formatTime } from '@/lib/format';
 import { computeEma, type GoldChartSignal } from '@/lib/goldSignals';
 import { useGoldSignals } from '@/hooks/useGoldSignals';
 import { selectActiveCandles, useStore, type OverlayKey } from '@/store/useStore';
@@ -281,8 +283,30 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
         horzLine: { color: 'rgba(212, 166, 74, 0.5)', labelBackgroundColor: '#3a2f1b' },
       },
       rightPriceScale: { borderColor: 'rgba(148, 163, 184, 0.14)', scaleMargins: { top: 0.08, bottom: 0.12 } },
-      timeScale: { borderColor: 'rgba(148, 163, 184, 0.14)', timeVisible: true, secondsVisible: false, rightOffset: 6 },
-      localization: { priceFormatter: (price: number) => price.toFixed(2) },
+      timeScale: {
+        borderColor: 'rgba(148, 163, 184, 0.14)',
+        timeVisible: true,
+        secondsVisible: false,
+        rightOffset: 6,
+        tickMarkFormatter: (time: Time, tickMarkType: TickMarkType) => {
+          if (typeof time !== 'number') return '';
+          const d = new Date(time * 1000);
+          if (tickMarkType === TickMarkType.Year) {
+            return new Intl.DateTimeFormat('en-GB', { year: 'numeric', timeZone: 'UTC' }).format(d);
+          }
+          if (tickMarkType === TickMarkType.Month) {
+            return new Intl.DateTimeFormat('en-GB', { month: 'short', timeZone: 'UTC' }).format(d);
+          }
+          if (tickMarkType === TickMarkType.DayOfMonth) {
+            return new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' }).format(d);
+          }
+          return new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' }).format(d);
+        },
+      },
+      localization: {
+        priceFormatter: (price: number) => price.toFixed(2),
+        timeFormatter: (time: Time) => (typeof time === 'number' ? formatDateTime(time) : ''),
+      },
     });
 
     const candle = chart.addCandlestickSeries({
@@ -314,7 +338,7 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
       const current = dataRef.current;
       const step = TIMEFRAME_SECONDS[current.activeTimeframe];
       const matches = current.signals
-        .filter((signal) => signal.timeframe === current.activeTimeframe && signal.source === 'engine')
+        .filter((signal) => signal.timeframe === current.activeTimeframe)
         .map((signal) => ({ signal, distance: Math.abs(signal.time - clickedTime) }))
         .filter((match) => match.distance <= step * 3)
         .sort((a, b) => a.distance - b.distance);
@@ -530,16 +554,19 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
   const change = lastPrice > 0 && reference > 0 ? lastPrice - reference : 0;
   const changePct = reference > 0 ? (change / reference) * 100 : 0;
   const updatedAt = marketStatus?.updatedAt
-    ? new Date(marketStatus.updatedAt * 1000).toLocaleTimeString()
+    ? formatTime(marketStatus.updatedAt, true)
     : null;
   const noDataReason = wsStatus === 'closed'
     ? 'No data: backend offline'
     : marketStatus?.reason ?? 'No data: waiting for a live tick';
   const latestNoTrade = noTrades.find((n) => n.timeframe === activeTimeframe) ?? noTrades[0] ?? null;
+  const setOverlays = useStore((state) => state.setOverlays);
+  const zonesVisible = overlays.srZones || overlays.orderBlocks || overlays.fvgs;
+  const indicatorsVisible = overlays.emas || overlays.supertrend || overlays.fibonacci;
 
   const handleCopyTrade = () => {
     if (!activeSignal) return;
-    const text = `XAUUSD ${activeSignal.direction} (${activeSignal.timeframe}) | Entry: ${formatPrice(activeSignal.entry)} | SL: ${formatPrice(activeSignal.sl)} | TP1: ${formatPrice(activeSignal.tp1)} | TP2: ${formatPrice(activeSignal.tp2)} | TP3: ${formatPrice(activeSignal.tp3)} | R:R ${activeSignal.riskReward}`;
+    const text = `XAUUSD ${activeSignal.direction} (${activeSignal.timeframe}) | Entry: ${formatPrice(activeSignal.entry)} | SL: ${formatPrice(activeSignal.sl)} | TP1: ${formatPrice(activeSignal.tp1)} | TP2: ${formatPrice(activeSignal.tp2)} | TP3: ${formatPrice(activeSignal.tp3)} | TP1 R:R ${activeSignal.tp1RR} | TP2 R:R ${activeSignal.tp2RR}`;
     navigator.clipboard?.writeText(text).then(() => {
       setCopiedTrade(true);
       window.setTimeout(() => setCopiedTrade(false), 2000);
@@ -601,40 +628,130 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
         </div>
       </header>
 
-      <div className="relative h-[380px] w-full sm:h-[460px] xl:h-[540px]">
-        <div ref={containerRef} className="absolute inset-0" />
-        <DrawingToolbar symbol="XAUUSD" />
-        <DrawingLayer chart={chartRef} series={seriesRef} container={containerRef} candles={chartCandles} />
-        <svg className="pointer-events-none absolute inset-0 z-10 h-full w-full" aria-hidden="true">
-          {shapes.map((shape, index) => (
-            <rect
-              key={`${shape.x.toFixed(1)}-${shape.y.toFixed(1)}-${index}`}
-              x={shape.x}
-              y={shape.y}
-              width={shape.width}
-              height={shape.height}
-              fill={shape.fill}
-              stroke={shape.stroke}
-              strokeWidth={1}
-              strokeDasharray={shape.dashed ? '5 4' : undefined}
-              rx={1}
-            />
-          ))}
-        </svg>
+      <div className="flex flex-col lg:flex-row">
+        <div className="flex min-w-0 flex-1">
+          <DrawingToolbar symbol="XAUUSD" />
+          <div className="relative h-[380px] min-w-0 flex-1 sm:h-[460px] xl:h-[540px]">
+            <div ref={containerRef} className="absolute inset-0" />
+            <DrawingLayer chart={chartRef} series={seriesRef} container={containerRef} candles={chartCandles} />
+            <svg className="pointer-events-none absolute inset-0 z-10 h-full w-full" aria-hidden="true">
+              {shapes.map((shape, index) => (
+                <rect
+                  key={`${shape.x.toFixed(1)}-${shape.y.toFixed(1)}-${index}`}
+                  x={shape.x}
+                  y={shape.y}
+                  width={shape.width}
+                  height={shape.height}
+                  fill={shape.fill}
+                  stroke={shape.stroke}
+                  strokeWidth={1}
+                  strokeDasharray={shape.dashed ? '5 4' : undefined}
+                  rx={1}
+                />
+              ))}
+            </svg>
 
-        {/* Live Signal Info Card (Right-Side Overlay near latest candle) */}
+            {/* Ask AI / Trade Overlay Drawer */}
+            {panelMode !== 'none' && (
+              <div className="absolute left-3 top-3 z-30 w-72 rounded-lg border border-line bg-panel/95 p-3 shadow-xl backdrop-blur-md">
+                <div className="flex items-center justify-between border-b border-line pb-1.5">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-fg">
+                    <Bot size={13} className="text-gold" />
+                    {panelMode === 'ai' ? 'AI Market Rationale' : 'MT5 Trade Ticket (Read-Only)'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPanelMode('none')}
+                    className="text-muted hover:text-fg"
+                    aria-label="Close panel"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+                {panelMode === 'ai' ? (
+                  <div className="mt-2 space-y-1.5 text-[11px] text-muted">
+                    {activeSignal ? (
+                      <>
+                        <div className="font-semibold text-fg">
+                          Latest {activeSignal.direction} ({activeSignal.timeframe}) · {activeSignal.signalLevel || 'AI'} · {activeSignal.confluence.toFixed(0)}% conf
+                        </div>
+                        <ul className="list-disc space-y-0.5 pl-4 text-fg/90">
+                          {(activeSignal.reasons ?? []).slice(0, 4).map((r, idx) => (
+                            <li key={idx}>{r}</li>
+                          ))}
+                        </ul>
+                      </>
+                    ) : latestNoTrade ? (
+                      <>
+                        <div className="font-semibold text-warn">
+                          Current stance: WAIT ({latestNoTrade.confluence.toFixed(1)}% conf, {latestNoTrade.mlConfidence.toFixed(0)}% ML)
+                        </div>
+                        <ul className="list-disc space-y-0.5 pl-4 text-fg/90">
+                          {latestNoTrade.reasons.slice(0, 4).map((r, idx) => (
+                            <li key={idx}>{r}</li>
+                          ))}
+                        </ul>
+                      </>
+                    ) : (
+                      <p>Waiting for next closed-candle evaluation.</p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="mt-2 space-y-2 text-[11px]">
+                    {activeSignal ? (
+                      <>
+                        <div className="rounded border border-line bg-elevated p-2 font-mono text-[11px] text-fg">
+                          <div>Action: {activeSignal.direction} XAUUSD ({activeSignal.timeframe})</div>
+                          <div>Entry: {formatPrice(activeSignal.entry)}</div>
+                          <div>SL: {formatPrice(activeSignal.sl)}</div>
+                          <div>TP1: {formatPrice(activeSignal.tp1)} · TP2: {formatPrice(activeSignal.tp2)}</div>
+                          <div>TP1 R:R: {activeSignal.tp1RR} · TP2 R:R: {activeSignal.tp2RR}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleCopyTrade}
+                          className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-gold/40 bg-gold/15 px-2 py-1.5 font-semibold text-gold hover:bg-gold/25"
+                        >
+                          <Copy size={12} /> {copiedTrade ? 'Copied MT5 levels!' : 'Copy for MT5'}
+                        </button>
+                      </>
+                    ) : (
+                      <p className="text-muted">No active signal levels available yet.</p>
+                    )}
+                    <p className="text-[10px] text-muted">
+                      Educational analysis only. No automatic order execution.
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {!chartCandles.length && (
+              <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center text-sm text-muted">
+                <span className="rounded-lg border border-line bg-panel/90 px-3 py-2 text-center font-mono text-xs">
+                  {noDataReason}
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Docked Live Signal Info Card (outside canvas so candles & Y-axis labels are never obscured) */}
         <aside
           aria-label="Live Signal Info Card"
-          className="absolute right-16 top-3 z-20 w-52 rounded-lg border border-slate-700/80 bg-[#0b1019]/88 p-3 shadow-xl backdrop-blur-md sm:right-20 sm:w-56"
+          className="w-full shrink-0 border-t border-line bg-[#0b1019]/95 p-3 lg:w-64 lg:border-l lg:border-t-0"
         >
           {activeSignal ? (
             <>
               <div className="flex items-center justify-between gap-2 border-b border-line pb-1.5">
                 <span className={`text-xs font-extrabold tracking-wide ${activeSignal.direction === 'BUY' ? 'text-[#089981]' : 'text-[#F23645]'}`}>
-                  SIGNAL: {activeSignal.direction} (XAU/USD)
+                  SIGNAL: {activeSignal.direction}
+                </span>
+                <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${STATUS_TONE[activeSignal.status]}`}>
+                  {STATUS_LABEL[activeSignal.status]}
                 </span>
               </div>
-              <dl className="mt-2 space-y-1 font-mono text-[11px]">
+              <dl className="mt-2.5 space-y-1.5 font-mono text-[11px]">
                 <div className="flex justify-between">
                   <dt className="text-muted">Entry:</dt>
                   <dd className="font-semibold text-[#0EA5E9]">{formatPrice(activeSignal.entry)}</dd>
@@ -651,32 +768,50 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
                   <dt className="text-muted">SL:</dt>
                   <dd className="font-semibold text-[#F23645]">{formatPrice(activeSignal.sl)}</dd>
                 </div>
-                <div className="flex justify-between border-t border-line pt-1">
-                  <dt className="text-muted">Risk/Reward:</dt>
-                  <dd className="font-bold text-gold">{activeSignal.riskReward}</dd>
+                <div className="flex justify-between border-t border-line pt-1.5">
+                  <dt className="text-muted">TP1 R:R:</dt>
+                  <dd className="font-bold text-gold">{activeSignal.tp1RR}</dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-muted">TP2 R:R:</dt>
+                  <dd className="font-bold text-gold">{activeSignal.tp2RR}</dd>
                 </div>
               </dl>
-              <div className="mt-1.5 flex items-center justify-between text-[10px] text-muted">
-                <span>
-                  {activeSignal.timeframe} · {activeSignal.source === 'engine' ? (activeSignal.signalLevel || 'AI') : 'ATR/Struct'}
-                </span>
-                {latestTrail && (
-                  <span className={latestTrail.trend === 1 ? 'text-[#089981]' : 'text-[#F23645]'}>
-                    Trail {formatPrice(latestTrail.price)}
-                  </span>
-                )}
+              <div className="mt-2.5 space-y-1 border-t border-line pt-2 font-mono text-[10px] text-muted">
+                <div className="flex justify-between">
+                  <span>{activeSignal.timeframe} · {activeSignal.signalLevel || 'AI'}</span>
+                  {latestTrail && (
+                    <span className={latestTrail.trend === 1 ? 'text-[#089981]' : 'text-[#F23645]'}>
+                      Trail {formatPrice(latestTrail.price)}
+                    </span>
+                  )}
+                </div>
+                <div>{formatDateTime(activeSignal.time)}</div>
               </div>
             </>
           ) : (
             <>
-              <div className="border-b border-line pb-1.5 text-xs font-extrabold tracking-wide text-muted">
-                SIGNAL: HOLD (XAU/USD)
+              <div className="flex items-center justify-between gap-2 border-b border-line pb-1.5">
+                <span className="text-xs font-extrabold tracking-wide text-slate-300">
+                  SIGNAL: WAIT (XAU/USD)
+                </span>
+                <span className="rounded border border-slate-600/70 bg-slate-700/40 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
+                  Hold
+                </span>
               </div>
-              <p className="mt-2 text-[11px] text-muted">
-                Waiting for closed-candle confluence setup on {TF_SHORT_LABELS[activeTimeframe]}.
+              <p className="mt-2 text-[11px] leading-relaxed text-muted">
+                Waiting for closed-candle backend setup on {TF_SHORT_LABELS[activeTimeframe]}. Rejected setups never issue active trades.
               </p>
+              {latestNoTrade && (
+                <div className="mt-2 rounded border border-line bg-elevated/60 p-2 font-mono text-[10px] text-muted">
+                  <div className="text-fg">Score: {latestNoTrade.confluence.toFixed(0)}% · ML: {latestNoTrade.mlConfidence.toFixed(0)}%</div>
+                  {latestNoTrade.reasons[0] && (
+                    <div className="mt-1 line-clamp-3 text-warn">{latestNoTrade.reasons[0]}</div>
+                  )}
+                </div>
+              )}
               {latestTrail && (
-                <div className="mt-2 flex justify-between font-mono text-[11px]">
+                <div className="mt-2.5 flex justify-between border-t border-line pt-2 font-mono text-[11px]">
                   <span className="text-muted">Trail stop:</span>
                   <span className={latestTrail.trend === 1 ? 'text-[#089981]' : 'text-[#F23645]'}>
                     {formatPrice(latestTrail.price)}
@@ -686,92 +821,30 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
             </>
           )}
         </aside>
-
-        {/* Ask AI / Trade Overlay Drawer */}
-        {panelMode !== 'none' && (
-          <div className="absolute left-14 top-3 z-30 w-72 rounded-lg border border-line bg-panel/95 p-3 shadow-xl backdrop-blur-md">
-            <div className="flex items-center justify-between border-b border-line pb-1.5">
-              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-fg">
-                <Bot size={13} className="text-gold" />
-                {panelMode === 'ai' ? 'AI Market Rationale' : 'MT5 Trade Ticket (Read-Only)'}
-              </span>
-              <button
-                type="button"
-                onClick={() => setPanelMode('none')}
-                className="text-muted hover:text-fg"
-                aria-label="Close panel"
-              >
-                <X size={13} />
-              </button>
-            </div>
-            {panelMode === 'ai' ? (
-              <div className="mt-2 space-y-1.5 text-[11px] text-muted">
-                {activeSignal ? (
-                  <>
-                    <div className="font-semibold text-fg">
-                      Latest {activeSignal.direction} ({activeSignal.timeframe}) · {activeSignal.source === 'engine' ? `${activeSignal.signalLevel ?? 'AI'} · ${(activeSignal.confluence ?? 0).toFixed(0)}% conf` : 'Structure / ATR Scan'}
-                    </div>
-                    <ul className="list-disc space-y-0.5 pl-4 text-fg/90">
-                      {(activeSignal.reasons ?? []).slice(0, 4).map((r, idx) => (
-                        <li key={idx}>{r}</li>
-                      ))}
-                    </ul>
-                  </>
-                ) : latestNoTrade ? (
-                  <>
-                    <div className="font-semibold text-warn">
-                      Current stance: HOLD ({latestNoTrade.confluence.toFixed(1)}% conf, {latestNoTrade.mlConfidence.toFixed(0)}% ML)
-                    </div>
-                    <ul className="list-disc space-y-0.5 pl-4 text-fg/90">
-                      {latestNoTrade.reasons.slice(0, 4).map((r, idx) => (
-                        <li key={idx}>{r}</li>
-                      ))}
-                    </ul>
-                  </>
-                ) : (
-                  <p>Waiting for next closed-candle evaluation.</p>
-                )}
-              </div>
-            ) : (
-              <div className="mt-2 space-y-2 text-[11px]">
-                {activeSignal ? (
-                  <>
-                    <div className="rounded border border-line bg-elevated p-2 font-mono text-[11px] text-fg">
-                      <div>Action: {activeSignal.direction} XAUUSD ({activeSignal.timeframe})</div>
-                      <div>Entry: {formatPrice(activeSignal.entry)}</div>
-                      <div>SL: {formatPrice(activeSignal.sl)}</div>
-                      <div>TP1: {formatPrice(activeSignal.tp1)} · TP2: {formatPrice(activeSignal.tp2)}</div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleCopyTrade}
-                      className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-gold/40 bg-gold/15 px-2 py-1.5 font-semibold text-gold hover:bg-gold/25"
-                    >
-                      <Copy size={12} /> {copiedTrade ? 'Copied MT5 levels!' : 'Copy for MT5'}
-                    </button>
-                  </>
-                ) : (
-                  <p className="text-muted">No active signal levels available yet.</p>
-                )}
-                <p className="text-[10px] text-muted">
-                  Educational analysis only. No automatic order execution.
-                </p>
-              </div>
-            )}
-          </div>
-        )}
-
-        {!chartCandles.length && (
-          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center text-sm text-muted">
-            <span className="rounded-lg border border-line bg-panel/90 px-3 py-2 text-center font-mono text-xs">
-              {noDataReason}
-            </span>
-          </div>
-        )}
       </div>
 
       <footer className="flex flex-wrap items-center gap-1.5 border-t border-line px-3 py-2 sm:px-4">
-        <span className="mr-1 text-[10px] font-semibold uppercase tracking-widest text-muted">Overlays</span>
+        <button
+          type="button"
+          onClick={() => setOverlays({ srZones: !zonesVisible, orderBlocks: !zonesVisible, fvgs: !zonesVisible })}
+          aria-pressed={zonesVisible}
+          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
+            zonesVisible ? 'border-gold/50 bg-gold/15 text-gold' : 'border-line bg-elevated/60 text-muted hover:text-fg'
+          }`}
+        >
+          {zonesVisible ? <Eye size={12} /> : <EyeOff size={12} />} {zonesVisible ? 'Hide Zones' : 'Show Zones'}
+        </button>
+        <button
+          type="button"
+          onClick={() => setOverlays({ emas: !indicatorsVisible, supertrend: !indicatorsVisible, fibonacci: !indicatorsVisible })}
+          aria-pressed={indicatorsVisible}
+          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
+            indicatorsVisible ? 'border-gold/50 bg-gold/15 text-gold' : 'border-line bg-elevated/60 text-muted hover:text-fg'
+          }`}
+        >
+          {indicatorsVisible ? <Eye size={12} /> : <EyeOff size={12} />} {indicatorsVisible ? 'Hide Indicators' : 'Show Indicators'}
+        </button>
+        <span className="mx-1 hidden h-4 w-px bg-line sm:inline-block" aria-hidden="true" />
         {OVERLAY_OPTIONS.map(({ key, label, icon: Icon }) => (
           <button
             key={key}
@@ -786,7 +859,7 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
           </button>
         ))}
         <span className="ml-auto hidden font-mono text-[10px] text-muted sm:block">
-          {chartCandles.length} bars · click a marker to inspect
+          {chartCandles.length} bars · UTC · click a marker to inspect
         </span>
       </footer>
     </section>

@@ -96,6 +96,82 @@ func (t *Tracker) Active() []models.Signal {
 	return out
 }
 
+// OnTick updates PENDING -> OPEN (Active) and OPEN/TP1/TP2 -> TP1/TP2/TP3/SL
+// from live bid/ask quotes immediately without waiting for the 1m candle close.
+func (t *Tracker) OnTick(ctx context.Context, tick models.Tick) error {
+	if t == nil || (tick.Bid <= 0 && tick.Ask <= 0) {
+		return nil
+	}
+	t.mu.Lock()
+	if len(t.signals) == 0 {
+		t.mu.Unlock()
+		return nil
+	}
+	snapshot := make([]models.Signal, 0, len(t.signals))
+	for _, s := range t.signals {
+		snapshot = append(snapshot, s)
+	}
+	t.mu.Unlock()
+
+	ts := time.Now().UTC()
+	if tick.Time > 0 {
+		ts = time.Unix(tick.Time, 0).UTC()
+	}
+	for _, s := range snapshot {
+		if !s.IsActive() {
+			continue
+		}
+		if s.Status == models.StatusPending {
+			filled := false
+			if s.IsBuy() && tick.Ask > 0 && tick.Ask <= s.Entry {
+				filled = true
+			} else if !s.IsBuy() && tick.Bid > 0 && tick.Bid >= s.Entry {
+				filled = true
+			}
+			if filled {
+				t.transition(ctx, s, models.StatusOpen, s.Entry, time.Time{})
+			}
+			continue
+		}
+		price := tick.Bid
+		if !s.IsBuy() {
+			price = tick.Ask
+		}
+		if price <= 0 {
+			price = tick.Mid()
+		}
+		if price <= 0 {
+			continue
+		}
+		if s.HitSL(price, price) {
+			t.transition(ctx, s, models.StatusSL, s.SL, ts)
+			continue
+		}
+		tier := s.ReachedTP(price, price)
+		current := tierOf(s.Status)
+		for stage := current + 1; stage <= tier; stage++ {
+			status := statusForTier(stage)
+			exit := s.TP1
+			switch stage {
+			case 2:
+				exit = s.TP2
+			case 3:
+				exit = s.TP3
+			}
+			closedAt := time.Time{}
+			if stage == 3 {
+				status = models.StatusClosed
+				closedAt = ts
+			}
+			s = t.transition(ctx, s, status, exit, closedAt)
+			if s.Status == models.StatusClosed {
+				break
+			}
+		}
+	}
+	return nil
+}
+
 // OnCandle checks stops and targets on every closed M1 candle.
 func (t *Tracker) OnCandle(ctx context.Context, c models.Candle) error {
 	if t == nil || c.Timeframe != models.TFM1 || !c.Closed {
@@ -110,6 +186,12 @@ func (t *Tracker) OnCandle(ctx context.Context, c models.Candle) error {
 
 	for _, s := range snapshot {
 		if !s.IsActive() {
+			continue
+		}
+		if s.Status == models.StatusPending {
+			if c.Low <= s.Entry && s.Entry <= c.High {
+				t.transition(ctx, s, models.StatusOpen, s.Entry, time.Time{})
+			}
 			continue
 		}
 		if s.HitSL(c.Low, c.High) {
@@ -129,7 +211,7 @@ func (t *Tracker) OnCandle(ctx context.Context, c models.Candle) error {
 			}
 			closedAt := time.Time{}
 			if stage == 3 {
-				// TP3 completes the lifecycle: TP3 -> CLOSED in one update.
+				// TP3 completes the lifecycle: TP3 -> CLOSED.
 				status = models.StatusClosed
 				closedAt = time.Unix(c.Time, 0).UTC()
 			}
@@ -149,6 +231,8 @@ func (t *Tracker) transition(ctx context.Context, s models.Signal, status string
 	updated.OutcomePips = round2(s.Pips(exit))
 	if status == models.StatusSL {
 		updated.OutcomePips = -absFloat(updated.OutcomePips)
+	} else if status == models.StatusOpen {
+		updated.OutcomePips = 0
 	}
 	if t.store != nil {
 		if err := t.store.UpdateSignalStatus(ctx, s.ID, status, updated.OutcomePips, closedAt); err != nil {

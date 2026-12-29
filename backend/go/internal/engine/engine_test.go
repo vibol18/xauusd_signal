@@ -571,3 +571,60 @@ func TestSendTestSignal_BuyAndSell(t *testing.T) {
 		t.Errorf("SELL test signal failed Validate(): %v", err)
 	}
 }
+
+func TestRecommendationHoldOnRejectedSetup(t *testing.T) {
+	srv := aiServer(t, func(analysisRequest) analysisResponse {
+		s := validSignal()
+		s.Confluence = 20 // below threshold
+		s.ML = models.MLResult{Buy: 42, Sell: 25, NoTrade: 33, ModelVersion: "test-1"}
+		return analysisResponse{Signal: &s, Breakdown: s.Breakdown, ML: s.ML, Action: "BUY", ActionConfidence: 42}
+	}, nil)
+	defer srv.Close()
+	store := newFakeStore()
+	eng := New(testConfig(srv.URL), Deps{Store: store, HTTPClient: srv.Client()})
+	if err := eng.Analyze(context.Background(), testCandle()); err != nil {
+		t.Fatalf("Analyze: %v", err)
+	}
+	if store.signalCount() != 0 {
+		t.Fatalf("expected rejected signal not to be saved")
+	}
+	rec, ok := eng.Recommendation(models.TFM15)
+	if !ok {
+		t.Fatalf("expected recommendation to be recorded")
+	}
+	if rec.Action != "HOLD" || rec.MeetsThresholds {
+		t.Fatalf("rejected setup must record Action=HOLD and MeetsThresholds=false, got %+v", rec)
+	}
+}
+
+func TestTrackerOnTickLiveTransitions(t *testing.T) {
+	store := newFakeStore()
+	tracker := NewTracker(store, nil, nil)
+	s := validSignal()
+	s.Direction = "SELL"
+	s.Status = models.StatusPending
+	s.Entry, s.SL, s.TP1, s.TP2, s.TP3 = 2650, 2660, 2640, 2630, 2620
+	tracker.Add(s)
+
+	ctx := context.Background()
+	// Live bid reaches entry -> Pending becomes OPEN (Active)
+	_ = tracker.OnTick(ctx, models.Tick{Symbol: "XAUUSD", Bid: 2650.10, Ask: 2650.40, Time: 1700000010})
+	if got := tracker.Active(); len(got) != 1 || got[0].Status != models.StatusOpen {
+		t.Fatalf("expected OPEN after live entry fill, got %+v", got)
+	}
+	// Live ask reaches TP1 -> TP1
+	_ = tracker.OnTick(ctx, models.Tick{Symbol: "XAUUSD", Bid: 2639.60, Ask: 2639.90, Time: 1700000020})
+	if got := tracker.Active(); len(got) != 1 || got[0].Status != models.StatusTP1 {
+		t.Fatalf("expected TP1 on live tick, got %+v", got)
+	}
+	// Live ask reaches TP2 -> TP2
+	_ = tracker.OnTick(ctx, models.Tick{Symbol: "XAUUSD", Bid: 2629.60, Ask: 2629.90, Time: 1700000030})
+	if got := tracker.Active(); len(got) != 1 || got[0].Status != models.StatusTP2 {
+		t.Fatalf("expected TP2 on live tick, got %+v", got)
+	}
+	// Live ask hits SL -> SL and removed from active
+	_ = tracker.OnTick(ctx, models.Tick{Symbol: "XAUUSD", Bid: 2659.80, Ask: 2660.10, Time: 1700000040})
+	if got := tracker.Active(); len(got) != 0 {
+		t.Fatalf("expected active signals empty after SL hit, got %+v", got)
+	}
+}

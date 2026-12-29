@@ -20,27 +20,53 @@ export function pipsBetween(entry: number, target: number, direction: Direction)
   return (target - entry) * PIPS_PER_DOLLAR * (direction === 'BUY' ? 1 : -1);
 }
 
+export const DISPLAY_TIMEZONE = 'UTC';
+
 export function formatTime(seconds: number, withSeconds = false): string {
   if (!seconds) return '—';
-  return new Intl.DateTimeFormat('en-GB', {
+  const text = new Intl.DateTimeFormat('en-GB', {
     hour: '2-digit',
     minute: '2-digit',
     ...(withSeconds ? { second: '2-digit' } : {}),
     hour12: false,
-    timeZone: 'UTC',
+    timeZone: DISPLAY_TIMEZONE,
   }).format(new Date(seconds * 1000));
+  return `${text} ${DISPLAY_TIMEZONE}`;
 }
 
 export function formatDateTime(seconds: number): string {
   if (!seconds) return '—';
-  return new Intl.DateTimeFormat('en-GB', {
+  const text = new Intl.DateTimeFormat('en-GB', {
     day: '2-digit',
     month: 'short',
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
-    timeZone: 'UTC',
+    timeZone: DISPLAY_TIMEZONE,
   }).format(new Date(seconds * 1000));
+  return `${text} ${DISPLAY_TIMEZONE}`;
+}
+
+export function computeRR(entry: number, sl: number, target: number): number {
+  const risk = Math.abs(entry - sl);
+  if (risk <= 1e-6 || !Number.isFinite(target) || target <= 0) return 0;
+  return Math.round((Math.abs(target - entry) / risk) * 10) / 10;
+}
+
+export function formatRRPair(entry: number, sl: number, tp1: number, tp2: number): {
+  tp1: string;
+  tp2: string;
+  tp1Value: number;
+  tp2Value: number;
+} {
+  const tp1Value = computeRR(entry, sl, tp1);
+  const tp2Value = computeRR(entry, sl, tp2);
+  return {
+    tp1: `1:${tp1Value.toFixed(1)}`,
+    tp2: `1:${tp2Value.toFixed(1)}`,
+    tp1Value,
+    tp2Value,
+  };
 }
 
 export function formatRelative(seconds: number): string {
@@ -88,7 +114,7 @@ export function scoreColor(score: number): string {
 export function alertMessage(signal: Signal): string {
   const tone = signalTone(signal.direction);
   const lines = [
-    `${tone.arrow} XAUUSD ${tone.label} · ${signal.timeframe} · ${formatTime(signal.time)} UTC`,
+    `${tone.arrow} XAUUSD ${tone.label} · ${signal.timeframe} · ${formatTime(signal.time)}`,
     `Entry ${formatPrice(signal.entry)}  |  SL ${formatPrice(signal.sl)}`,
     `TP1 ${formatPrice(signal.tp1)}  ·  TP2 ${formatPrice(signal.tp2)}  ·  TP3 ${formatPrice(signal.tp3)}`,
     `Confidence ${formatConfidence(signal.confidence)}  ·  Confluence ${formatConfidence(signal.confluence)}  ·  R:R ${formatRr(signal.rr)}`,

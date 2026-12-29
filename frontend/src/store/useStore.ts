@@ -156,6 +156,7 @@ interface AppState {
   setPrefs: (prefs: AlertPreferences) => void;
   setAlertPreferences: (prefs: AlertPreferencesExtended) => void;
   toggleOverlay: (key: OverlayKey) => void;
+  setOverlays: (partial: Partial<Record<OverlayKey, boolean>>) => void;
   selectSignal: (id: string | null) => void;
   setWsStatus: (status: WSStatus) => void;
   noteWsMessage: (ts: number) => void;
@@ -443,6 +444,7 @@ export const useStore = create<AppState>((set, get) => ({
   },
 
   toggleOverlay: (key) => set((state) => ({ overlays: { ...state.overlays, [key]: !state.overlays[key] } })),
+  setOverlays: (partial) => set((state) => ({ overlays: { ...state.overlays, ...partial } })),
   selectSignal: (id) => set({ selectedSignalId: id }),
   setWsStatus: (wsStatus) => set({ wsStatus }),
   noteWsMessage: (ts) => set({ wsLastMessageAt: ts }),

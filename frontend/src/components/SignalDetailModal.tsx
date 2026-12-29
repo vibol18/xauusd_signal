@@ -7,7 +7,7 @@ import {
   formatDateTime,
   formatPips,
   formatPrice,
-  formatRr,
+  formatRRPair,
   pipsBetween,
   scoreColor,
   signalTone,
@@ -78,7 +78,7 @@ function DetailContent({ signal, onClose }: { signal: Signal; onClose: () => voi
               <span className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-sm font-bold ${tone.text} ${tone.bg} ${tone.border}`}>
                 <Arrow size={15} /> {tone.label}
               </span>
-              <span className="font-mono text-xs text-muted">{signal.symbol} · {signal.timeframe} · {formatDateTime(signal.time)} UTC</span>
+              <span className="font-mono text-xs text-muted">{signal.symbol} · {signal.timeframe} · {formatDateTime(signal.time)}</span>
               <span className="rounded-full border border-line bg-elevated px-2 py-0.5 text-[10px] font-semibold text-fg">{STATUS_LABEL[signal.status]}</span>
             </div>
             <h2 id="signal-detail-title" className="mt-2 text-base font-semibold text-fg sm:text-lg">
@@ -98,19 +98,25 @@ function DetailContent({ signal, onClose }: { signal: Signal; onClose: () => voi
         </header>
 
         <div className="space-y-5 p-4 sm:p-6">
-          <section className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {[
-              { label: 'Entry', value: formatPrice(signal.entry), color: 'text-fg' },
-              { label: 'Stop loss', value: formatPrice(signal.sl), color: 'text-bear' },
-              { label: 'Risk : reward', value: formatRr(signal.rr), color: 'text-gold' },
-              { label: 'Outcome', value: formatPips(signal.outcomePips) + ' pips', color: signal.outcomePips >= 0 ? 'text-bull' : 'text-bear' },
-            ].map((item) => (
-              <div key={item.label} className="rounded-xl border border-line bg-elevated/50 p-3">
-                <p className="text-[10px] uppercase tracking-widest text-muted">{item.label}</p>
-                <p className={`mt-1 font-mono text-sm font-semibold sm:text-base ${item.color}`}>{item.value}</p>
-              </div>
-            ))}
-          </section>
+          {(() => {
+            const rrPair = formatRRPair(signal.entry, signal.sl, signal.tp1, signal.tp2);
+            return (
+              <section className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                {[
+                  { label: 'Entry', value: formatPrice(signal.entry), color: 'text-fg' },
+                  { label: 'Stop loss', value: formatPrice(signal.sl), color: 'text-bear' },
+                  { label: 'TP1 R:R', value: rrPair.tp1, color: 'text-bull' },
+                  { label: 'TP2 R:R', value: rrPair.tp2, color: 'text-gold' },
+                  { label: 'Outcome', value: formatPips(signal.outcomePips) + ' pips', color: signal.outcomePips >= 0 ? 'text-bull' : 'text-bear' },
+                ].map((item) => (
+                  <div key={item.label} className="rounded-xl border border-line bg-elevated/50 p-3">
+                    <p className="text-[10px] uppercase tracking-widest text-muted">{item.label}</p>
+                    <p className={`mt-1 font-mono text-sm font-semibold sm:text-base ${item.color}`}>{item.value}</p>
+                  </div>
+                ))}
+              </section>
+            );
+          })()}
 
           <section className="grid gap-2 font-mono text-xs sm:grid-cols-3">
             {[1, 2, 3].map((index) => {

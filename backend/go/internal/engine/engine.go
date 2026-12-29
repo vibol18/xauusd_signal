@@ -126,15 +126,20 @@ func (e *Engine) Snapshot() EngineSnapshot {
 // derived from the latest AI analysis. It is advisory: HOLD means the model sees
 // no tradable setup this cycle. Buy/Sell/Hold are the ML three-way percentages.
 type Recommendation struct {
-	Symbol     string    `json:"symbol"`
-	Timeframe  string    `json:"timeframe"`
-	Action     string    `json:"action"`
-	Confidence float64   `json:"confidence"`
-	Buy        float64   `json:"buy"`
-	Sell       float64   `json:"sell"`
-	Hold       float64   `json:"hold"`
-	Reason     string    `json:"reason"`
-	UpdatedAt  time.Time `json:"updatedAt"`
+	Symbol          string    `json:"symbol"`
+	Timeframe       string    `json:"timeframe"`
+	Action          string    `json:"action"`
+	Confidence      float64   `json:"confidence"`
+	Confluence      float64   `json:"confluence"`
+	MLConfidence    float64   `json:"mlConfidence"`
+	MinConfluence   float64   `json:"minConfluence"`
+	MinMLConfidence float64   `json:"minMlConfidence"`
+	MeetsThresholds bool      `json:"meetsThresholds"`
+	Buy             float64   `json:"buy"`
+	Sell            float64   `json:"sell"`
+	Hold            float64   `json:"hold"`
+	Reason          string    `json:"reason"`
+	UpdatedAt       time.Time `json:"updatedAt"`
 }
 
 func (e *Engine) setRecommendation(rec Recommendation) {
@@ -518,66 +523,62 @@ func (e *Engine) sessionBlocked(s models.Signal) string {
 	return ""
 }
 
-// trackRecommendation records the BUY/SELL/HOLD stance for the candle's
-// timeframe from the latest AI response. It reflects the model's view even if
-// downstream gates later reject the signal for trading.
-func (e *Engine) trackRecommendation(c models.Candle, r analysisResponse) {
-	action, confidence := recommendationAction(r)
+// trackRecommendation records the single-source-of-truth stance AFTER gates
+// evaluate. Rejected setups always record Action="HOLD" (MeetsThresholds=false).
+func (e *Engine) trackRecommendation(c models.Candle, r analysisResponse, approved *models.Signal, rejectReasons []string) {
 	symbol := c.Symbol
 	if symbol == "" {
 		symbol = e.cfg.Symbol
 	}
+	action := "HOLD"
+	var confidence, confluenceVal, mlConf float64
+	meets := false
+	reason := "Waiting for setup that meets thresholds"
+	if approved != nil {
+		action = strings.ToUpper(approved.Direction)
+		confluenceVal = approved.Confluence
+		mlConf = approved.ML.Buy
+		if action == "SELL" {
+			mlConf = approved.ML.Sell
+		}
+		confidence = math.Max(approved.Confidence, mlConf)
+		meets = true
+		if len(approved.Reasons) > 0 {
+			reason = approved.Reasons[0]
+		} else {
+			reason = "All signal gates passed"
+		}
+	} else {
+		if r.NoTrade != nil {
+			confluenceVal = r.NoTrade.Confluence
+			mlConf = r.NoTrade.MLConfidence
+		} else {
+			mlConf = math.Max(r.ML.Buy, r.ML.Sell)
+		}
+		confidence = clamp(math.Max(r.ML.NoTrade, math.Max(r.ML.Buy, r.ML.Sell)), 0, 100)
+		if len(rejectReasons) > 0 {
+			reason = rejectReasons[0]
+		} else if r.NoTrade != nil && len(r.NoTrade.Reasons) > 0 {
+			reason = r.NoTrade.Reasons[0]
+		}
+	}
 	e.setRecommendation(Recommendation{
 		Symbol: symbol, Timeframe: c.Timeframe, Action: action,
-		Confidence: clamp(confidence, 0, 100),
-		Buy:        clamp(r.ML.Buy, 0, 100), Sell: clamp(r.ML.Sell, 0, 100),
-		Hold: clamp(r.ML.NoTrade, 0, 100), Reason: recommendationReason(r, action),
+		Confidence:      clamp(confidence, 0, 100),
+		Confluence:      clamp(confluenceVal, -100, 100),
+		MLConfidence:    clamp(mlConf, 0, 100),
+		MinConfluence:   e.cfg.SignalMinConfluence,
+		MinMLConfidence: e.cfg.SignalMinMLConfidence,
+		MeetsThresholds: meets,
+		Buy:             clamp(r.ML.Buy, 0, 100),
+		Sell:            clamp(r.ML.Sell, 0, 100),
+		Hold:            clamp(r.ML.NoTrade, 0, 100),
+		Reason:          reason,
 	})
-}
-
-// recommendationAction prefers a live directional signal, then the AI's own
-// three-way verdict, falling back to the ML argmax when the field is absent.
-func recommendationAction(r analysisResponse) (string, float64) {
-	if r.Signal != nil {
-		if strings.EqualFold(r.Signal.Direction, "SELL") {
-			return "SELL", math.Max(r.Signal.Confidence, r.ML.Sell)
-		}
-		return "BUY", math.Max(r.Signal.Confidence, r.ML.Buy)
-	}
-	switch strings.ToUpper(r.Action) {
-	case "BUY":
-		return "BUY", r.ActionConfidence
-	case "SELL":
-		return "SELL", r.ActionConfidence
-	case "HOLD":
-		return "HOLD", r.ActionConfidence
-	}
-	switch {
-	case r.ML.Buy >= r.ML.Sell && r.ML.Buy >= r.ML.NoTrade:
-		return "BUY", r.ML.Buy
-	case r.ML.Sell >= r.ML.Buy && r.ML.Sell >= r.ML.NoTrade:
-		return "SELL", r.ML.Sell
-	default:
-		return "HOLD", r.ML.NoTrade
-	}
-}
-
-func recommendationReason(r analysisResponse, action string) string {
-	if action == "HOLD" {
-		if r.NoTrade != nil && len(r.NoTrade.Reasons) > 0 {
-			return r.NoTrade.Reasons[0]
-		}
-		return "No tradable setup this cycle"
-	}
-	if r.Signal != nil && len(r.Signal.Reasons) > 0 {
-		return r.Signal.Reasons[0]
-	}
-	return "AI directional bias"
 }
 
 func (e *Engine) handleResult(ctx context.Context, c models.Candle, r analysisResponse) error {
 	newsBlock := e.blockingNews(c.Time)
-	e.trackRecommendation(c, r)
 	if r.Signal != nil {
 		s := *r.Signal
 		s = e.fillSignal(s, c, r)
@@ -586,17 +587,20 @@ func (e *Engine) handleResult(ctx context.Context, c models.Candle, r analysisRe
 			mlConfidence = s.ML.Sell
 		}
 		reasons := []string{}
+		if s.Status == models.StatusRejected {
+			reasons = append(reasons, s.WhyNot...)
+		}
 		if newsBlock != "" {
 			reasons = append(reasons, newsBlock)
 		}
 		if math.Abs(s.Confluence) < e.cfg.SignalMinConfluence {
-			reasons = append(reasons, fmt.Sprintf("Confluence %.1f < %.1f", math.Abs(s.Confluence), e.cfg.SignalMinConfluence))
+			reasons = append(reasons, fmt.Sprintf("Confluence score: current %.1f%% | required >= %.1f%%", math.Abs(s.Confluence), e.cfg.SignalMinConfluence))
 		}
 		if cooldown := e.cooldownBlocked(s); cooldown != "" {
 			reasons = append(reasons, cooldown)
 		}
 		if mlGateApplies(s.ML.ModelVersion) && mlConfidence < e.cfg.SignalMinMLConfidence {
-			reasons = append(reasons, fmt.Sprintf("ML confidence %.1f < %.1f", mlConfidence, e.cfg.SignalMinMLConfidence))
+			reasons = append(reasons, fmt.Sprintf("ML confidence: current %.1f%% | required >= %.1f%%", mlConfidence, e.cfg.SignalMinMLConfidence))
 		}
 		if err := s.Validate(); err != nil {
 			reasons = append(reasons, "Invalid signal levels: "+err.Error())
@@ -615,20 +619,24 @@ func (e *Engine) handleResult(ctx context.Context, c models.Candle, r analysisRe
 		}
 		signalLvl := signalLevel(s.Confluence, effectiveML, targetLevel)
 		if len(reasons) == 0 && signalLvl == "" {
-			reasons = append(reasons, "Signal level below threshold ("+targetLevel+")")
+			reasons = append(reasons, fmt.Sprintf("Signal level: current below %s | required Confluence >= %.0f%% & ML >= %.0f%%", targetLevel, e.cfg.SignalMinConfluence, e.cfg.SignalMinMLConfidence))
 		}
 		if len(reasons) == 0 {
 			s.SignalLevel = signalLvl
+			e.trackRecommendation(c, r, &s, nil)
 			return e.publishSignal(ctx, s)
 		}
 		s.SignalLevel = signalLvl
+		e.trackRecommendation(c, r, nil, reasons)
 		return e.publishNoTrade(ctx, c, r, reasons)
 	}
 	n := models.NoTrade{}
 	if r.NoTrade != nil {
 		n = *r.NoTrade
 	}
-	return e.publishNoTrade(ctx, c, r, e.noTradeReasons(c, r, newsBlock, n.Reasons))
+	reasons := e.noTradeReasons(c, r, newsBlock, n.Reasons)
+	e.trackRecommendation(c, r, nil, reasons)
+	return e.publishNoTrade(ctx, c, r, reasons)
 }
 
 func signalLevel(confluence float64, mlConfidence float64, level string) string {
@@ -693,27 +701,28 @@ func (e *Engine) fillSignal(s models.Signal, c models.Candle, r analysisResponse
 			s.RR = round2(math.Abs(s.TP1-s.Entry) / risk)
 		}
 	}
-	if s.RR > 0 && s.RR < 1.5 {
-		reasons := fmt.Sprintf("RR %.2f < 1.5 (TP1:%.1f, SL:%.1f, Entry:%.1f)", s.RR, s.TP1, s.SL, s.Entry)
+	if s.RR > 0 && s.RR < 1.0 {
+		reasons := fmt.Sprintf("TP1 R:R: current %.2f | required >= 1.00 (Entry %.2f, SL %.2f, TP1 %.2f)", s.RR, s.Entry, s.SL, s.TP1)
 		s.WhyNot = append(s.WhyNot, reasons)
-		s.RR = 0
+		s.Status = models.StatusRejected
+	} else if s.RR <= 0 {
+		s.WhyNot = append(s.WhyNot, "TP1 R:R: current 0.00 | required >= 1.00")
 		s.Status = models.StatusRejected
 	}
-	// Entry age check: signal based on candle older than 240 min is expired
-	// (handled by tracker.Expirestale elsewhere); here we just ensure WhyNot is set
-	if s.RR == 0 {
-		s.WhyNot = append(s.WhyNot, "Risk-reward ratio insufficient (RR < 1.5)")
-		s.Status = models.StatusRejected
+	if s.Status == models.StatusRejected {
+		s.Confidence = clamp(s.Confidence, 0, 100)
+		s.Confluence = clamp(s.Confluence, -100, 100)
+		return s
 	}
-	// Entry must be near candle close price (within 1% for XAUUSD, i.e., within 100 pips)
-	// If entry is far from price, mark as Pending with clear trigger/expiry
+	// If entry is far from current candle close (>0.15% / ~50 pips), mark Pending until price reaches entry.
 	entryDistance := math.Abs(s.Entry - c.Close)
-	maxEntryDistance := c.Close * 0.01 // 1% of price ~ 100 pips for XAUUSD
-	if entryDistance > maxEntryDistance && s.Status == models.StatusOpen {
-		s.WhyNot = append(s.WhyNot, fmt.Sprintf("Entry %.2f far from candle close %.2f (distance: %.2f)", s.Entry, c.Close, entryDistance))
+	pendingThreshold := c.Close * 0.0015
+	if pendingThreshold > 0 && entryDistance > pendingThreshold {
+		s.WhyNot = append(s.WhyNot, fmt.Sprintf("Pending entry: price %.2f waiting for entry %.2f", c.Close, s.Entry))
 		s.Status = models.StatusPending
 		s.OutcomePips = 0
 		s.Confluence = clamp(s.Confluence, -100, 100)
+		s.Confidence = clamp(s.Confidence, 0, 100)
 		s.SignalLevel = signalLevel(s.Confluence, s.ML.Confidence(), e.cfg.SignalConfluenceLevel)
 		return s
 	}
@@ -731,9 +740,6 @@ func (e *Engine) noTradeReasons(c models.Candle, r analysisResponse, newsBlock s
 	if newsBlock != "" {
 		out = append(out, newsBlock)
 	}
-	if r.Signal == nil {
-		out = append(out, "AI service did not emit a qualifying signal")
-	}
 	mlConfidence := math.Max(r.ML.Buy, r.ML.Sell)
 	if r.Signal != nil {
 		mlConfidence = r.ML.Buy
@@ -742,15 +748,13 @@ func (e *Engine) noTradeReasons(c models.Candle, r analysisResponse, newsBlock s
 		}
 	}
 	if mlGateApplies(r.ML.ModelVersion) && mlConfidence < e.cfg.SignalMinMLConfidence {
-		out = append(out, fmt.Sprintf("ML confidence %.1f < %.1f", mlConfidence, e.cfg.SignalMinMLConfidence))
+		out = append(out, fmt.Sprintf("ML confidence: current %.1f%% | required >= %.1f%%", mlConfidence, e.cfg.SignalMinMLConfidence))
 	}
-	for _, b := range r.Breakdown {
-		if b.Score < -30 && b.Reason != "" {
-			out = append(out, b.Reason)
-		}
+	if r.NoTrade != nil && math.Abs(r.NoTrade.Confluence) < e.cfg.SignalMinConfluence {
+		out = append(out, fmt.Sprintf("Confluence score: current %.1f%% | required >= %.1f%%", math.Abs(r.NoTrade.Confluence), e.cfg.SignalMinConfluence))
 	}
 	if len(out) == 0 {
-		out = append(out, "Confluence below threshold")
+		out = append(out, fmt.Sprintf("Confluence score: below required %.1f%%", e.cfg.SignalMinConfluence))
 	}
 	return out
 }

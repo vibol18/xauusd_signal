@@ -41,6 +41,8 @@ function BacktestPanel() {
   const [days, setDays] = useState(30);
   const [timeframe, setTimeframe] = useState<Timeframe>(settings.timeframes.includes('M15') ? 'M15' : settings.timeframes[0] ?? 'M15');
   const [balance, setBalance] = useState(10000);
+  const [spreadPips, setSpreadPips] = useState(30);
+  const [slippagePips, setSlippagePips] = useState(5);
   const [report, setReport] = useState<BacktestReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -49,9 +51,12 @@ function BacktestPanel() {
     setBusy(true);
     setError('');
     try {
-      const result = await postBacktest({ days, timeframe, initialBalance: balance });
+      const result = await postBacktest({
+        days, timeframe, initialBalance: balance,
+        spreadPips, slippagePips, outOfSampleOnly: true,
+      });
       setReport(result);
-      pushToast({ title: 'Backtest complete', body: `${result.totalTrades} trades · ${result.winRate.toFixed(1)}% win rate`, tone: 'info' });
+      pushToast({ title: 'Out-of-sample backtest complete', body: `${result.totalTrades} trades · ${result.winRate.toFixed(1)}% win rate`, tone: 'info' });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Backtest unavailable');
     } finally {
@@ -62,8 +67,8 @@ function BacktestPanel() {
   return (
     <section className="panel">
       <header className="border-b border-line px-3 py-2.5 sm:px-4">
-        <h2 className="text-sm font-semibold text-fg">Backtest</h2>
-        <p className="text-[11px] text-muted">Replay the AI analyzer over historical candles.</p>
+        <h2 className="text-sm font-semibold text-fg">Out-of-Sample Backtest</h2>
+        <p className="text-[11px] text-muted">Replays unseen candles strictly outside model training with spread &amp; slippage.</p>
       </header>
       <div className="p-3 sm:p-4">
         <div className="grid grid-cols-3 gap-2">
@@ -85,19 +90,50 @@ function BacktestPanel() {
               className="mt-1 w-full rounded-md border border-line bg-elevated px-2 py-1.5 font-mono text-xs text-fg outline-none focus:border-gold/60" />
           </label>
         </div>
+        <div className="mt-2 grid grid-cols-2 gap-2">
+          <label className="text-[10px] uppercase tracking-wider text-muted">
+            Spread (pips)
+            <input type="number" min={0} max={200} step={1} value={spreadPips} onChange={(e) => setSpreadPips(Number(e.target.value))}
+              className="mt-1 w-full rounded-md border border-line bg-elevated px-2 py-1.5 font-mono text-xs text-fg outline-none focus:border-gold/60" />
+          </label>
+          <label className="text-[10px] uppercase tracking-wider text-muted">
+            Slippage (pips)
+            <input type="number" min={0} max={100} step={1} value={slippagePips} onChange={(e) => setSlippagePips(Number(e.target.value))}
+              className="mt-1 w-full rounded-md border border-line bg-elevated px-2 py-1.5 font-mono text-xs text-fg outline-none focus:border-gold/60" />
+          </label>
+        </div>
         <button type="button" onClick={() => void run()} disabled={busy}
           className="mt-3 w-full rounded-lg border border-gold/40 bg-gold/15 py-2 text-xs font-semibold text-gold transition-colors hover:bg-gold/25 disabled:opacity-50">
-          {busy ? 'Running…' : 'Run backtest'}
+          {busy ? 'Running…' : 'Run out-of-sample backtest'}
         </button>
         {error && <p className="mt-2 text-[11px] text-bear">{error}</p>}
         {report && (
-          <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[11px]">
-            <span className="text-muted">Final balance <span className="block text-fg">{report.finalBalance.toFixed(2)}</span></span>
-            <span className="text-muted">Trades <span className="block text-fg">{report.totalTrades}</span></span>
-            <span className="text-muted">Win rate <span className="block text-fg">{report.winRate.toFixed(1)}%</span></span>
-            <span className="text-muted">Profit factor <span className="block text-fg">{report.profitFactor.toFixed(2)}</span></span>
-            <span className="text-muted">Max DD <span className="block text-fg">{report.maxDrawdownPct.toFixed(1)}%</span></span>
-            <span className="text-muted">Total pips <span className="block text-fg">{formatPips(report.totalPips)}</span></span>
+          <div className="mt-3 space-y-2">
+            {report.oosNote && (
+              <p className="rounded border border-info/30 bg-info/10 px-2 py-1 font-mono text-[10px] text-info">
+                {report.oosNote}
+              </p>
+            )}
+            <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
+              <span className="text-muted">Final balance <span className="block text-fg">{report.finalBalance.toFixed(2)}</span></span>
+              <span className="text-muted">Trades (spread {report.spreadPips}p + slip {report.slippagePips}p) <span className="block text-fg">{report.totalTrades}</span></span>
+              <span className="text-muted">Win rate <span className="block text-fg">{report.winRate.toFixed(1)}%</span></span>
+              <span className="text-muted">Profit factor <span className="block text-fg">{report.profitFactor.toFixed(2)}</span></span>
+              <span className="text-muted">Max DD <span className="block text-fg">{report.maxDrawdownPct.toFixed(1)}%</span></span>
+              <span className="text-muted">Total pips <span className="block text-fg">{formatPips(report.totalPips)}</span></span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 border-t border-line pt-2 font-mono text-[10px]">
+              {(['BUY', 'SELL'] as const).map((dir) => {
+                const d = report.byDirection[dir];
+                return (
+                  <div key={dir} className="rounded border border-line bg-elevated/50 p-2">
+                    <span className={`font-bold ${dir === 'BUY' ? 'text-bull' : 'text-bear'}`}>{dir} ({d?.trades ?? 0})</span>
+                    <div className="mt-1 text-muted">WR {(d?.winRate ?? 0).toFixed(1)}% · PF {(d?.profitFactor ?? 0).toFixed(2)}</div>
+                    <div className="text-muted">DD {(d?.maxDrawdownPips ?? 0).toFixed(0)}p · {formatPips(d?.totalPips ?? 0)}p</div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
       </div>
@@ -161,11 +197,51 @@ export function StatsDashboard() {
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
         <Kpi label="Win rate" value={`${stats.winRate.toFixed(1)}%`} hint={`${stats.wins}W / ${stats.losses}L`} tone="bull" />
-        <Kpi label="Profit factor" value={stats.profitFactor.toFixed(2)} hint="Gross profit / loss" tone="gold" />
+        <Kpi label="Profit factor" value={stats.profitFactor.toFixed(2)} hint="Incl. spread & slippage" tone="gold" />
         <Kpi label="Avg R:R" value={`${stats.avgRR.toFixed(2)}R`} hint="Across closed signals" tone="info" />
-        <Kpi label="Max drawdown" value={`${stats.maxDrawdownPct.toFixed(1)}%`} hint="Peak to trough" tone="bear" />
-        <Kpi label="Total pips" value={formatPips(stats.totalPips)} hint={`${stats.totalSignals} signals`} tone="gold" />
+        <Kpi label="Max drawdown" value={`${stats.maxDrawdownPips.toFixed(1)}p`} hint="Peak-to-trough (pips)" tone="bear" />
+        <Kpi label="Net pips" value={formatPips(stats.totalPips)} hint={`${stats.totalSignals} signals (-${stats.spreadSlippagePips}p cost/trade)`} tone="gold" />
       </div>
+
+      <section className="panel p-3 sm:p-4">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold text-fg">BUY vs SELL Performance</h2>
+          <span className="font-mono text-[10px] text-muted">
+            Net after {stats.spreadSlippagePips.toFixed(0)} pips/trade spread + slippage · TZ UTC
+          </span>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {(['BUY', 'SELL'] as const).map((dir) => {
+            const d = stats.byDirection[dir];
+            return (
+              <div key={dir} className="rounded-xl border border-line bg-elevated/40 p-3">
+                <div className="flex items-center justify-between">
+                  <span className={`text-xs font-extrabold ${dir === 'BUY' ? 'text-bull' : 'text-bear'}`}>{dir} TRADES</span>
+                  <span className="font-mono text-xs text-fg">{d.trades} trades ({d.wins}W / {d.losses}L)</span>
+                </div>
+                <div className="mt-2 grid grid-cols-4 gap-2 font-mono text-[11px]">
+                  <div>
+                    <span className="block text-[9px] uppercase text-muted">Win rate</span>
+                    <span className="font-bold text-fg">{d.winRate.toFixed(1)}%</span>
+                  </div>
+                  <div>
+                    <span className="block text-[9px] uppercase text-muted">Profit factor</span>
+                    <span className="font-bold text-gold">{d.profitFactor.toFixed(2)}</span>
+                  </div>
+                  <div>
+                    <span className="block text-[9px] uppercase text-muted">Max DD</span>
+                    <span className="font-bold text-bear">{d.maxDrawdownPips.toFixed(1)}p</span>
+                  </div>
+                  <div>
+                    <span className="block text-[9px] uppercase text-muted">Net pips</span>
+                    <span className={`font-bold ${d.totalPips >= 0 ? 'text-bull' : 'text-bear'}`}>{formatPips(d.totalPips)}p</span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
 
       <div className="grid gap-4 xl:grid-cols-2">
         <section className="panel p-3 sm:p-4">

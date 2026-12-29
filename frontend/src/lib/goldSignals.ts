@@ -1,6 +1,7 @@
 import type { LineData, UTCTimestamp, WhitespaceData } from 'lightweight-charts';
 import type { Candle, Direction, Signal, Timeframe } from '@/types';
 import { TIMEFRAME_SECONDS } from '@/types';
+import { computeRR } from '@/lib/format';
 
 export type TrailPoint = LineData | WhitespaceData;
 
@@ -25,13 +26,13 @@ export interface GoldChartSignal {
   tp2: number;
   tp3: number;
   sl: number;
-  riskReward: string;
-  rrValue: number;
-  source: 'engine' | 'structure';
-  status?: string;
-  signalLevel?: string;
-  confluence?: number;
-  reasons?: string[];
+  tp1RR: string;
+  tp2RR: string;
+  status: Signal['status'];
+  signalLevel: string;
+  confluence: number;
+  confidence: number;
+  reasons: string[];
 }
 
 export interface GoldSignalsResult {
@@ -57,9 +58,9 @@ export function computeSteppedAtrTrail(
   candles: Candle[],
   period = 10,
   multiplier = 3.0,
-): { bands: TrailBands; trendSeries: Array<{ time: number; trend: 1 | -1; stop: number; atr: number }> } {
+): { bands: TrailBands } {
   if (candles.length < period + 1) {
-    return { bands: { bull: [], bear: [], latest: null }, trendSeries: [] };
+    return { bands: { bull: [], bear: [], latest: null } };
   }
   let atr = 0;
   let prevClose = candles[0].close;
@@ -68,7 +69,6 @@ export function computeSteppedAtrTrail(
   let trend: 1 | -1 = 1;
   const bull: TrailPoint[] = [];
   const bear: TrailPoint[] = [];
-  const trendSeries: Array<{ time: number; trend: 1 | -1; stop: number; atr: number }> = [];
   let latest: TrailStopState | null = null;
 
   for (let i = 0; i < candles.length; i++) {
@@ -99,46 +99,38 @@ export function computeSteppedAtrTrail(
       bear.push({ time: t, value: upper });
     }
     latest = { price: stop, trend };
-    trendSeries.push({ time: c.time, trend, stop, atr });
     prevClose = c.close;
   }
 
-  return { bands: { bull, bear, latest }, trendSeries };
+  return { bands: { bull, bear, latest } };
 }
 
-function roundPrice(v: number): number {
-  return Math.round(v * 100) / 100;
-}
-
-function formatRiskReward(entry: number, sl: number, target: number): { label: string; value: number } {
-  const risk = Math.abs(entry - sl);
-  if (risk <= 1e-6) return { label: '1:0.0', value: 0 };
-  const ratio = Math.abs(target - entry) / risk;
-  const rounded = Math.round(ratio * 10) / 10;
-  return { label: `1:${rounded.toFixed(1)}`, value: rounded };
-}
-
-function swingStopPrice(candles: Candle[], endIdx: number, direction: Direction, atr: number, fallbackStop: number): number {
-  const start = Math.max(0, endIdx - 12);
-  let swing = candles[endIdx][direction === 'BUY' ? 'low' : 'high'];
-  for (let k = start; k <= endIdx; k++) {
-    swing = direction === 'BUY'
-      ? Math.min(swing, candles[k].low)
-      : Math.max(swing, candles[k].high);
-  }
-  const buffer = 0.25 * atr;
-  const structSl = direction === 'BUY' ? swing - buffer : swing + buffer;
-  // Blend structure swing and ATR trail while enforcing minimum 0.8*ATR and maximum 3.0*ATR risk.
-  const entry = candles[endIdx].close;
-  const candidate = direction === 'BUY' ? Math.max(structSl, fallbackStop) : Math.min(structSl, fallbackStop);
-  const rawRisk = Math.abs(entry - candidate);
-  const risk = Math.max(0.8 * atr, Math.min(rawRisk, 3.0 * atr));
-  return direction === 'BUY' ? entry - risk : entry + risk;
+function toChartSignal(s: Signal, timeOverride?: number): GoldChartSignal {
+  const tp1Val = s.rr > 0 ? s.rr : computeRR(s.entry, s.sl, s.tp1);
+  const tp2Val = computeRR(s.entry, s.sl, s.tp2);
+  return {
+    id: s.id,
+    timeframe: s.timeframe,
+    time: timeOverride ?? s.time,
+    direction: s.direction,
+    entry: s.entry,
+    tp1: s.tp1,
+    tp2: s.tp2,
+    tp3: s.tp3,
+    sl: s.sl,
+    tp1RR: `1:${tp1Val.toFixed(1)}`,
+    tp2RR: `1:${tp2Val.toFixed(1)}`,
+    status: s.status,
+    signalLevel: s.signalLevel,
+    confluence: s.confluence,
+    confidence: s.confidence,
+    reasons: s.reasons,
+  };
 }
 
 /**
- * Derive closed-candle BUY/SELL triggers and dynamic ATR/structure TP1, TP2, SL, R:R
- * from real candle data, merged with persisted backend AI signals when present.
+ * Single source of truth for chart signal overlays: uses ONLY verified backend
+ * signals from DB/WebSocket (never generates client-side BUY/SELL triggers).
  */
 export function calculateSignals(
   candles: Candle[],
@@ -147,138 +139,37 @@ export function calculateSignals(
   selectedSignalId: string | null = null,
 ): GoldSignalsResult {
   const trendMa = computeEma(candles, 21);
-  const { bands: trailBands, trendSeries } = computeSteppedAtrTrail(candles, 10, 3.0);
+  const { bands: trailBands } = computeSteppedAtrTrail(candles, 10, 3.0);
 
-  const emaByTime = new Map<number, number>();
-  for (const pt of trendMa) {
-    emaByTime.set(Number(pt.time), pt.value);
-  }
-
-  // Only scan closed candles (strictly no repainting on the live forming bar).
   const closedCount = candles.length > 0 && candles[candles.length - 1].closed === false
     ? candles.length - 1
     : candles.length;
-
-  const indicatorSignals: GoldChartSignal[] = [];
-  for (let i = 21; i < closedCount; i++) {
-    const prev = trendSeries[i - 1];
-    const curr = trendSeries[i];
-    if (!prev || !curr || prev.trend === curr.trend) continue;
-
-    const candle = candles[i];
-    const ma = emaByTime.get(candle.time);
-    const direction: Direction = curr.trend === 1 ? 'BUY' : 'SELL';
-    // Symmetric trend alignment check against EMA21.
-    if (ma !== undefined) {
-      if (direction === 'BUY' && candle.close < ma - 0.5 * curr.atr) continue;
-      if (direction === 'SELL' && candle.close > ma + 0.5 * curr.atr) continue;
-    }
-
-    const entry = roundPrice(candle.close);
-    const sl = roundPrice(swingStopPrice(candles, i, direction, Math.max(curr.atr, 0.5), curr.stop));
-    const risk = Math.max(0.5, Math.abs(entry - sl));
-    const sign = direction === 'BUY' ? 1 : -1;
-    const tp1 = roundPrice(entry + sign * risk * 1.2);
-    const tp2 = roundPrice(entry + sign * risk * 2.4);
-    const tp3 = roundPrice(entry + sign * risk * 3.6);
-    const rr = formatRiskReward(entry, sl, tp2);
-
-    indicatorSignals.push({
-      id: `struct-${timeframe}-${candle.time}-${direction}`,
-      timeframe,
-      time: candle.time,
-      direction,
-      entry,
-      tp1,
-      tp2,
-      tp3,
-      sl,
-      riskReward: rr.label,
-      rrValue: rr.value,
-      source: 'structure',
-      status: i === closedCount - 1 ? 'OPEN' : 'HISTORICAL',
-      reasons: [
-        `${direction} ATR trail flip on closed ${timeframe} candle (${roundPrice(curr.stop).toFixed(2)})`,
-        ma !== undefined ? `Close ${entry.toFixed(2)} ${direction === 'BUY' ? 'above' : 'below'} EMA21 ${ma.toFixed(2)}` : 'ATR structure alignment',
-      ],
-    });
-  }
-
   const step = TIMEFRAME_SECONDS[timeframe];
   const lastClosedTime = closedCount > 0 ? candles[closedCount - 1].time : 0;
   const candleTimes = new Set(candles.slice(0, closedCount).map((c) => c.time));
 
-  const engineChartSignals: GoldChartSignal[] = backendSignals
+  const chartSignals: GoldChartSignal[] = backendSignals
     .filter((s) => s.timeframe === timeframe && s.time <= lastClosedTime)
     .map((s) => {
       const snapped = Math.floor(s.time / step) * step;
-      const rrTarget = s.tp2 && s.tp2 !== s.tp1 ? s.tp2 : s.tp1;
-      const rr = formatRiskReward(s.entry, s.sl, rrTarget);
-      const rrVal = s.rr > 0 && rrTarget === s.tp1 ? s.rr : rr.value;
-      return {
-        id: s.id,
-        timeframe: s.timeframe,
-        time: candleTimes.has(snapped) ? snapped : s.time,
-        direction: s.direction,
-        entry: roundPrice(s.entry),
-        tp1: roundPrice(s.tp1),
-        tp2: roundPrice(s.tp2),
-        tp3: roundPrice(s.tp3),
-        sl: roundPrice(s.sl),
-        riskReward: `1:${rrVal.toFixed(1)}`,
-        rrValue: rrVal,
-        source: 'engine' as const,
-        status: s.status,
-        signalLevel: s.signalLevel,
-        confluence: s.confluence,
-        reasons: s.reasons,
-      };
-    });
-
-  // Prefer engine signals when available; include structure scan signals when none exist for that bar.
-  const engineTimes = new Set(engineChartSignals.map((s) => s.time));
-  const combined = [
-    ...engineChartSignals,
-    ...indicatorSignals.filter((s) => !engineTimes.has(s.time)),
-  ].sort((a, b) => a.time - b.time);
+      return toChartSignal(s, candleTimes.has(snapped) ? snapped : s.time);
+    })
+    .sort((a, b) => a.time - b.time);
 
   const selectedBackend = selectedSignalId
     ? backendSignals.find((s) => s.id === selectedSignalId)
     : null;
-  let latestSignal: GoldChartSignal | null = null;
-  if (selectedBackend) {
-    const rrTarget = selectedBackend.tp2 && selectedBackend.tp2 !== selectedBackend.tp1
-      ? selectedBackend.tp2
-      : selectedBackend.tp1;
-    const rr = formatRiskReward(selectedBackend.entry, selectedBackend.sl, rrTarget);
-    latestSignal = {
-      id: selectedBackend.id,
-      timeframe: selectedBackend.timeframe,
-      time: selectedBackend.time,
-      direction: selectedBackend.direction,
-      entry: roundPrice(selectedBackend.entry),
-      tp1: roundPrice(selectedBackend.tp1),
-      tp2: roundPrice(selectedBackend.tp2),
-      tp3: roundPrice(selectedBackend.tp3),
-      sl: roundPrice(selectedBackend.sl),
-      riskReward: rr.label,
-      rrValue: rr.value,
-      source: 'engine',
-      status: selectedBackend.status,
-      signalLevel: selectedBackend.signalLevel,
-      confluence: selectedBackend.confluence,
-      reasons: selectedBackend.reasons,
-    };
-  } else if (engineChartSignals.length > 0) {
-    latestSignal = engineChartSignals[engineChartSignals.length - 1];
-  } else if (combined.length > 0) {
-    latestSignal = combined[combined.length - 1];
-  }
+  const latestBackendForTf = backendSignals
+    .filter((s) => s.timeframe === timeframe)
+    .sort((a, b) => b.time - a.time)[0] ?? null;
+
+  const chosen = selectedBackend ?? latestBackendForTf ?? null;
+  const latestSignal = chosen ? toChartSignal(chosen) : null;
 
   return {
     trendMa,
     trailBands,
-    signals: combined,
+    signals: chartSignals,
     latestSignal,
   };
 }

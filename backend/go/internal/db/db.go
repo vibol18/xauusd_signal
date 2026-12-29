@@ -332,7 +332,7 @@ func normalizeStatus(status string) string {
 		return models.StatusOpen
 	}
 	switch status {
-	case models.StatusOpen, models.StatusTP1, models.StatusTP2, models.StatusTP3,
+	case models.StatusPending, models.StatusOpen, models.StatusTP1, models.StatusTP2, models.StatusTP3,
 		models.StatusClosed, models.StatusSL, models.StatusExpired:
 		return status
 	default:
@@ -447,7 +447,7 @@ func (d *DB) ListSignals(ctx context.Context, limit int, status string) ([]model
 // ListActiveSignals returns all signals that can still hit SL/TP levels.
 func (d *DB) ListActiveSignals(ctx context.Context) ([]models.Signal, error) {
 	rows, err := d.Pool.QueryContext(ctx, `SELECT `+signalColumns+` FROM signals
-		WHERE status IN ('OPEN','TP1','TP2','TP3') ORDER BY created_at ASC`)
+		WHERE status IN ('PENDING','OPEN','TP1','TP2','TP3') ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -574,10 +574,18 @@ func (d *DB) LogAlertDelivery(ctx context.Context, signalID, channel, recipient,
 	return err
 }
 
+// DefaultCostPips accounts for realistic XAUUSD spread (~30 pips) + slippage (~5 pips) per closed trade.
+const DefaultCostPips = 35.0
+
 // GetStats computes performance aggregates from stored signals. Calculations are
 // intentionally deterministic and cheap enough for an on-demand API.
 func (d *DB) GetStats(ctx context.Context) (models.Stats, error) {
 	stats := models.Stats{
+		SpreadSlippagePips: DefaultCostPips,
+		ByDirection: map[string]models.DirectionStats{
+			"BUY":  {},
+			"SELL": {},
+		},
 		ByTimeframe: map[string]models.StatBucket{},
 		BySession:   map[string]models.StatBucket{},
 		ByConcept:   map[string]models.StatBucket{},
@@ -590,6 +598,13 @@ func (d *DB) GetStats(ctx context.Context) (models.Stats, error) {
 	var grossProfit, grossLoss float64
 	var rrSum float64
 	equity, peak, maxDD := 0.0, 0.0, 0.0
+	type dirAcc struct {
+		trades, wins, losses int64
+		totalPips, rrSum     float64
+		grossWin, grossLoss  float64
+		eq, peak, maxDD      float64
+	}
+	dirMap := map[string]*dirAcc{"BUY": {}, "SELL": {}}
 	stats.EquityCurve = make([]models.EquityPoint, 0)
 	stats.WinLossHistory = make([]models.WinLossPoint, 0)
 	for rows.Next() {
@@ -605,6 +620,9 @@ func (d *DB) GetStats(ctx context.Context) (models.Stats, error) {
 		stats.ClosedSignals++
 		rrSum += s.RR
 		pips := s.OutcomePips
+		if s.Status != models.StatusExpired && s.Status != models.StatusRejected {
+			pips -= DefaultCostPips
+		}
 		stats.TotalPips += pips
 		equity += pips
 		stats.EquityCurve = append(stats.EquityCurve, models.EquityPoint{Time: s.Time, Equity: equity})
@@ -629,6 +647,28 @@ func (d *DB) GetStats(ctx context.Context) (models.Stats, error) {
 			stats.Losses++
 			grossLoss += -pips
 		}
+		dKey := "BUY"
+		if !s.IsBuy() {
+			dKey = "SELL"
+		}
+		da := dirMap[dKey]
+		da.trades++
+		da.totalPips += pips
+		da.rrSum += s.RR
+		da.eq += pips
+		if da.eq > da.peak {
+			da.peak = da.eq
+		}
+		if dd := da.peak - da.eq; dd > da.maxDD {
+			da.maxDD = dd
+		}
+		if won {
+			da.wins++
+			da.grossWin += pips
+		} else {
+			da.losses++
+			da.grossLoss += -pips
+		}
 		updateBucket(stats.ByTimeframe, s.Timeframe, pips, won, s.RR)
 		updateBucket(stats.BySession, s.Session, pips, won, s.RR)
 		seen := map[string]bool{}
@@ -651,7 +691,27 @@ func (d *DB) GetStats(ctx context.Context) (models.Stats, error) {
 		finalizeBuckets(stats.BySession)
 		finalizeBuckets(stats.ByConcept)
 	}
+	for k, da := range dirMap {
+		ds := models.DirectionStats{
+			Trades:          da.trades,
+			Wins:            da.wins,
+			Losses:          da.losses,
+			MaxDrawdownPips: da.maxDD,
+			TotalPips:       da.totalPips,
+		}
+		if da.trades > 0 {
+			ds.WinRate = float64(da.wins) / float64(da.trades) * 100
+			ds.AvgRR = da.rrSum / float64(da.trades)
+		}
+		if da.grossLoss > 0 {
+			ds.ProfitFactor = da.grossWin / da.grossLoss
+		} else if da.grossWin > 0 {
+			ds.ProfitFactor = da.grossWin
+		}
+		stats.ByDirection[k] = ds
+	}
 	stats.MaxDrawdown = maxDD
+	stats.MaxDrawdownPips = maxDD
 	if grossLoss > 0 {
 		stats.ProfitFactor = grossProfit / grossLoss
 	} else if grossProfit > 0 {

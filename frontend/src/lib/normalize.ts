@@ -1,10 +1,12 @@
 import {
   TIMEFRAMES,
+  type BacktestDirectionSummary,
   type BacktestReport,
   type Candle,
   type ConceptPerformance,
   type ConceptScore,
   type Direction,
+  type DirectionStats,
   type EconomicEvent,
   type EquityPoint,
   type Impact,
@@ -71,7 +73,7 @@ function directionOf(value: unknown): Direction {
 
 function statusOf(value: unknown): SignalStatus {
   const status = str(value).toUpperCase();
-  const valid: SignalStatus[] = ['OPEN', 'TP1', 'TP2', 'TP3', 'SL', 'CLOSED', 'EXPIRED'];
+  const valid: SignalStatus[] = ['PENDING', 'OPEN', 'TP1', 'TP2', 'TP3', 'SL', 'CLOSED', 'EXPIRED'];
   return valid.includes(status as SignalStatus) ? (status as SignalStatus) : 'OPEN';
 }
 
@@ -314,12 +316,30 @@ function winLossHistory(value: unknown): WinLossPoint[] {
     .filter((p) => p.time > 0);
 }
 
+function directionStatsFrom(value: unknown): DirectionStats {
+  const o = isObj(value) ? value : {};
+  const trades = num(o.trades ?? o.total ?? o.signals);
+  const wins = num(o.wins);
+  return {
+    trades,
+    wins,
+    losses: num(o.losses),
+    winRate: percent(o.winRate ?? o.win_rate, trades ? (wins / trades) * 100 : 0),
+    profitFactor: num(o.profitFactor ?? o.profit_factor),
+    maxDrawdownPips: num(o.maxDrawdownPips ?? o.max_drawdown_pips),
+    totalPips: num(o.totalPips ?? o.total_pips),
+    avgRR: num(o.avgRR ?? o.avg_rr),
+  };
+}
+
 export function normalizeStats(value: unknown): Stats {
   const root = isObj(value) ? value : {};
   const summary = isObj(root.summary) ? root.summary : root;
   const totalSignals = num(summary.totalSignals ?? summary.total_signals ?? summary.total ?? summary.trades);
   const wins = num(summary.wins ?? summary.winCount ?? summary.win_count);
   const losses = num(summary.losses ?? summary.lossCount ?? summary.loss_count);
+  const rawByDir = isObj(root.byDirection) ? root.byDirection : isObj(summary.byDirection) ? summary.byDirection : {};
+  const maxDdPips = num(summary.maxDrawdownPips ?? summary.max_drawdown_pips ?? summary.maxDrawdown);
   return {
     totalSignals,
     wins,
@@ -327,10 +347,16 @@ export function normalizeStats(value: unknown): Stats {
     winRate: percent(summary.winRate ?? summary.win_rate, totalSignals ? (wins / totalSignals) * 100 : 0),
     profitFactor: num(summary.profitFactor ?? summary.profit_factor),
     avgRR: num(summary.avgRR ?? summary.avg_rr ?? summary.averageRR),
-    maxDrawdownPct: percent(summary.maxDrawdownPct ?? summary.max_drawdown_pct ?? summary.maxDrawdown),
+    maxDrawdownPct: percent(summary.maxDrawdownPct ?? summary.max_drawdown_pct),
+    maxDrawdownPips: maxDdPips,
     totalPips: num(summary.totalPips ?? summary.total_pips),
+    spreadSlippagePips: num(summary.spreadSlippagePips ?? summary.spread_slippage_pips, 35),
     equityCurve: equityCurve(root.equityCurve ?? root.equity ?? root.curve ?? summary.equityCurve),
     winLossHistory: winLossHistory(root.winLossHistory ?? root.history ?? root.results ?? summary.winLossHistory),
+    byDirection: {
+      BUY: directionStatsFrom(rawByDir.BUY),
+      SELL: directionStatsFrom(rawByDir.SELL),
+    },
     timeframeStats: buckets(root.timeframeStats ?? root.byTimeframe ?? root.timeframes ?? summary.timeframeStats),
     sessionStats: buckets(root.sessionStats ?? root.bySession ?? root.sessions ?? summary.sessionStats),
     conceptStats: conceptStats(root.conceptStats ?? root.byConcept ?? root.concepts ?? summary.conceptStats),
@@ -354,9 +380,24 @@ export function normalizeSettings(value: unknown): PublicSettings {
   return settings;
 }
 
+function btDir(value: unknown): BacktestDirectionSummary {
+  const o = isObj(value) ? value : {};
+  return {
+    trades: num(o.trades),
+    wins: num(o.wins),
+    losses: num(o.losses),
+    winRate: percent(o.winRate ?? o.win_rate),
+    profitFactor: num(o.profitFactor ?? o.profit_factor),
+    maxDrawdownPips: num(o.maxDrawdownPips ?? o.max_drawdown_pips),
+    totalPips: num(o.totalPips ?? o.total_pips),
+    netR: num(o.netR ?? o.net_r),
+  };
+}
+
 export function normalizeBacktest(value: unknown, request: { days: number; timeframe: Timeframe; initialBalance: number }): BacktestReport {
   const root = isObj(value) ? value : {};
   const summary = isObj(root.summary) ? root.summary : root;
+  const rawByDir = isObj(root.byDirection) ? root.byDirection : {};
   return {
     days: request.days,
     timeframe: request.timeframe,
@@ -367,6 +408,15 @@ export function normalizeBacktest(value: unknown, request: { days: number; timef
     profitFactor: num(summary.profitFactor ?? summary.profit_factor),
     maxDrawdownPct: percent(summary.maxDrawdownPct ?? summary.max_drawdown_pct ?? summary.maxDrawdown),
     totalPips: num(summary.totalPips ?? summary.total_pips),
+    spreadPips: num(root.spreadPips ?? summary.spreadPips, 30),
+    slippagePips: num(root.slippagePips ?? summary.slippagePips, 5),
+    outOfSample: bool(root.outOfSample, true),
+    trainEndTime: unixSeconds(root.trainEndTime),
+    oosNote: str(root.oosNote),
+    byDirection: {
+      BUY: btDir(rawByDir.BUY),
+      SELL: btDir(rawByDir.SELL),
+    },
     equityCurve: equityCurve(root.equityCurve ?? root.equity ?? root.curve),
   };
 }

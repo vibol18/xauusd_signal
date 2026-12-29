@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/xau-signals/go-backend/internal/auth"
 	"github.com/xau-signals/go-backend/internal/config"
+	"github.com/xau-signals/go-backend/internal/engine"
 	"github.com/xau-signals/go-backend/internal/models"
 )
 
@@ -70,7 +72,7 @@ func (s *server) signals(c *gin.Context) {
 	status := strings.ToUpper(strings.TrimSpace(c.Query("status")))
 	if status != "" {
 		switch status {
-		case models.StatusOpen, models.StatusTP1, models.StatusTP2, models.StatusTP3,
+		case models.StatusPending, models.StatusOpen, models.StatusTP1, models.StatusTP2, models.StatusTP3,
 			models.StatusClosed, models.StatusSL, models.StatusExpired:
 		default:
 			c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported status"})
@@ -106,14 +108,101 @@ func (s *server) recommendation(c *gin.Context) {
 	}
 	if tf := strings.ToUpper(strings.TrimSpace(c.Query("timeframe"))); tf != "" {
 		rec, ok := s.deps.Engine.Recommendation(tf)
-		if !ok {
-			c.JSON(http.StatusNotFound, gin.H{"error": "no recommendation for timeframe yet"})
+		if ok {
+			c.JSON(http.StatusOK, rec)
 			return
 		}
-		c.JSON(http.StatusOK, rec)
+		if s.deps.DB != nil {
+			if fallback, found := s.fallbackRecommendation(c, tf); found {
+				c.JSON(http.StatusOK, fallback)
+				return
+			}
+		}
+		c.JSON(http.StatusNotFound, gin.H{"error": "no recommendation for timeframe yet"})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"recommendations": s.deps.Engine.Recommendations()})
+}
+
+func (s *server) fallbackRecommendation(c *gin.Context, tf string) (engine.Recommendation, bool) {
+	ctx, cancel := s.dbContext(c)
+	defer cancel()
+	minConf, minML := 70.0, 65.0
+	if s.deps.Config != nil {
+		if s.deps.Config.SignalMinConfluence > 0 {
+			minConf = s.deps.Config.SignalMinConfluence
+		}
+		if s.deps.Config.SignalMinMLConfidence > 0 {
+			minML = s.deps.Config.SignalMinMLConfidence
+		}
+	}
+	var bestNT *models.NoTrade
+	if items, err := s.deps.DB.ListNoTrade(ctx, 20); err == nil {
+		for i := range items {
+			if strings.EqualFold(items[i].Timeframe, tf) {
+				bestNT = &items[i]
+				break
+			}
+		}
+	}
+	var bestSig *models.Signal
+	if sigs, err := s.deps.DB.ListSignals(ctx, 20, ""); err == nil {
+		for i := range sigs {
+			if strings.EqualFold(sigs[i].Timeframe, tf) && sigs[i].Status != models.StatusRejected {
+				bestSig = &sigs[i]
+				break
+			}
+		}
+	}
+	if bestSig != nil && (bestNT == nil || bestSig.Time >= bestNT.Time) {
+		mlConf := bestSig.ML.Confidence()
+		return engine.Recommendation{
+			Symbol:          bestSig.Symbol,
+			Timeframe:       tf,
+			Action:          bestSig.Direction,
+			Confidence:      bestSig.Confidence,
+			Confluence:      bestSig.Confluence,
+			MLConfidence:    mlConf,
+			MinConfluence:   minConf,
+			MinMLConfidence: minML,
+			MeetsThresholds: math.Abs(bestSig.Confluence) >= minConf && mlConf >= minML,
+			Buy:             bestSig.ML.Buy,
+			Sell:            bestSig.ML.Sell,
+			Hold:            bestSig.ML.NoTrade,
+			Reason:          strings.Join(bestSig.Reasons, "; "),
+			UpdatedAt:       time.Unix(bestSig.Time, 0).UTC(),
+		}, true
+	}
+	if bestNT != nil {
+		reason := ""
+		if len(bestNT.Reasons) > 0 {
+			reason = bestNT.Reasons[0]
+		}
+		buy, sell := 0.0, 0.0
+		if bestNT.Confluence > 0 {
+			buy = bestNT.MLConfidence
+		} else if bestNT.Confluence < 0 {
+			sell = bestNT.MLConfidence
+		}
+		hold := math.Max(0, 100-buy-sell)
+		return engine.Recommendation{
+			Symbol:          bestNT.Symbol,
+			Timeframe:       tf,
+			Action:          "HOLD",
+			Confidence:      math.Max(hold, bestNT.MLConfidence),
+			Confluence:      bestNT.Confluence,
+			MLConfidence:    bestNT.MLConfidence,
+			MinConfluence:   minConf,
+			MinMLConfidence: minML,
+			MeetsThresholds: false,
+			Buy:             buy,
+			Sell:            sell,
+			Hold:            hold,
+			Reason:          reason,
+			UpdatedAt:       time.Unix(bestNT.Time, 0).UTC(),
+		}, true
+	}
+	return engine.Recommendation{}, false
 }
 
 // GET /api/v1/stats

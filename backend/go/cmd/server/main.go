@@ -197,6 +197,11 @@ func run() error {
 	if err := tracker.Seed(ctx); err != nil {
 		slog.Warn("tracker seed failed", "error", err)
 	}
+	manager.AddSink(feed.TickSinkFunc(func(tick models.Tick) {
+		if err := tracker.OnTick(ctx, tick); err != nil {
+			slog.Warn("live tick tracker failed", "error", err)
+		}
+	}))
 	seedEconomicCalendar(ctx, database)
 	analyzer := engine.New(cfg, engine.Deps{
 		Store: database, Publisher: redisCache, Alerter: dispatcher,

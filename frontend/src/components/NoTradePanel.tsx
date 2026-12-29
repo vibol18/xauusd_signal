@@ -5,21 +5,6 @@ import { getRecommendation } from '@/lib/api';
 import type { Recommendation } from '@/types/recommendation';
 import { useStore } from '@/store/useStore';
 
-function Meter({ label, value }: { label: string; value: number }) {
-  const bounded = Math.max(0, Math.min(100, value));
-  return (
-    <div>
-      <div className="mb-1 flex items-center justify-between text-[11px]">
-        <span className="text-muted">{label}</span>
-        <span className="font-mono font-semibold text-fg">{bounded.toFixed(0)}%</span>
-      </div>
-      <div className="h-1.5 overflow-hidden rounded-full bg-elevated">
-        <div className="h-full rounded-full bg-gradient-to-r from-warn to-gold transition-all" style={{ width: `${bounded}%` }} />
-      </div>
-    </div>
-  );
-}
-
 export function NoTradePanel() {
   const noTrades = useStore((state) => state.noTrades);
   const signals = useStore((state) => state.signals);
@@ -96,8 +81,8 @@ export function NoTradePanel() {
           <div className="mb-3 flex items-start gap-2 rounded-lg border border-warn/30 bg-warn/10 px-3 py-2">
             <Ban size={14} className="mt-0.5 shrink-0 text-warn" />
             <p className="text-xs leading-relaxed text-fg">
-              Setup rejected on {latest.timeframe} at {formatDateTime(latest.time)} UTC.
-              {gatePassed ? ' Thresholds passed — veto came from a hard gate.' : ' Score or ML agreement stayed below the published thresholds.'}
+              Setup rejected on {latest.timeframe} at {formatDateTime(latest.time)}.
+              {gatePassed ? ' Thresholds passed — veto came from a hard gate.' : ' Score or ML agreement stayed below the required thresholds.'}
             </p>
           </div>
 
@@ -128,22 +113,49 @@ export function NoTradePanel() {
             </div>
           </div>
 
-          <div className="mt-3 grid grid-cols-2 gap-4">
-            <Meter label="Confluence (mag)" value={Math.abs(latest.confluence)} />
-            <Meter label="ML confidence" value={latest.mlConfidence} />
-          </div>
-          <div className="mt-2 flex justify-between font-mono text-[10px] text-muted">
-            <span>Gate: {settings.minConfluence}% confluence / {settings.minMlConfidence}% ML</span>
+          <div className="mt-3 overflow-hidden rounded-lg border border-line bg-elevated/40">
+            <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)_minmax(0,0.8fr)] border-b border-line bg-panel/60 px-2.5 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-muted">
+              <span>Gate / Rule</span>
+              <span className="text-right">Current</span>
+              <span className="text-right">Required</span>
+            </div>
+            <div className="divide-y divide-line/60 font-mono text-[11px]">
+              <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)_minmax(0,0.8fr)] items-center px-2.5 py-1.5">
+                <span className="text-fg">Confluence (|score|)</span>
+                <span className={`text-right font-semibold ${Math.abs(latest.confluence) >= settings.minConfluence ? 'text-bull' : 'text-bear'}`}>
+                  {Math.abs(latest.confluence).toFixed(1)}%
+                </span>
+                <span className="text-right text-muted">&ge; {settings.minConfluence}%</span>
+              </div>
+              <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)_minmax(0,0.8fr)] items-center px-2.5 py-1.5">
+                <span className="text-fg">ML Confidence</span>
+                <span className={`text-right font-semibold ${latest.mlConfidence >= settings.minMlConfidence ? 'text-bull' : 'text-bear'}`}>
+                  {latest.mlConfidence.toFixed(1)}%
+                </span>
+                <span className="text-right text-muted">&ge; {settings.minMlConfidence}%</span>
+              </div>
+            </div>
           </div>
 
-          <h3 className="mt-4 text-[10px] font-bold uppercase tracking-widest text-muted">Reasons</h3>
+          <h3 className="mt-4 text-[10px] font-bold uppercase tracking-widest text-muted">Failed Rules &amp; Blockers</h3>
           <ul className="mt-2 space-y-1.5">
-            {latest.reasons.length ? latest.reasons.map((reason, index) => (
-              <li key={`${reason}-${index}`} className="flex gap-2 rounded-lg border border-line bg-elevated/50 px-2.5 py-2 text-xs leading-snug text-fg">
-                <span className="mt-0.5 font-mono text-[10px] font-bold text-warn">{String(index + 1).padStart(2, '0')}</span>
-                <span>{reason}</span>
-              </li>
-            )) : <li className="text-xs text-muted">No reasons supplied by the analyzer.</li>}
+            {latest.reasons.length ? latest.reasons.map((reason, index) => {
+              const pipeMatch = reason.match(/^(.+?):\s*current\s+([^|]+?)\s*\|\s*required\s+(.+)$/i);
+              return (
+                <li key={`${reason}-${index}`} className="flex flex-col gap-1 rounded-lg border border-line bg-elevated/50 px-2.5 py-2 text-xs leading-snug text-fg">
+                  <div className="flex gap-2">
+                    <span className="mt-0.5 font-mono text-[10px] font-bold text-warn">{String(index + 1).padStart(2, '0')}</span>
+                    <span className="font-medium">{pipeMatch ? pipeMatch[1] : reason}</span>
+                  </div>
+                  {pipeMatch && (
+                    <div className="ml-6 flex flex-wrap gap-3 font-mono text-[10px]">
+                      <span className="text-bear">Current: {pipeMatch[2].trim()}</span>
+                      <span className="text-muted">Required: {pipeMatch[3].trim()}</span>
+                    </div>
+                  )}
+                </li>
+              );
+            }) : <li className="text-xs text-muted">No reasons supplied by the analyzer.</li>}
           </ul>
 
           {latest.breakdown.length > 0 && (
