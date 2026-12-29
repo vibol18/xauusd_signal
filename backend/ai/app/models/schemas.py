@@ -147,6 +147,9 @@ class BacktestRequest(WireModel):
     timeframe: str = "M15"
     symbol: str = "XAUUSD"
     initial_balance: float = Field(default=100_000.0, alias="initialBalance")
+    spread_pips: float = Field(default=30.0, ge=0.0, le=500.0, alias="spreadPips")
+    slippage_pips: float = Field(default=5.0, ge=0.0, le=200.0, alias="slippagePips")
+    out_of_sample_only: bool = Field(default=True, alias="outOfSampleOnly")
     candles: dict[str, list[Candle]] = Field(default_factory=dict)
     context: MarketContext = Field(default_factory=MarketContext)
 
@@ -162,10 +165,17 @@ class BacktestResponse(WireModel):
     profit_factor: float = Field(default=0.0, alias="profitFactor")
     expectancy: float = 0.0
     max_drawdown: float = Field(default=0.0, alias="maxDrawdown")
+    total_pips: float = Field(default=0.0, alias="totalPips")
+    spread_pips: float = Field(default=30.0, alias="spreadPips")
+    slippage_pips: float = Field(default=5.0, alias="slippagePips")
+    out_of_sample: bool = Field(default=True, alias="outOfSample")
+    train_end_time: int = Field(default=0, alias="trainEndTime")
+    oos_note: str = Field(default="", alias="oosNote")
     equity_curve: list[float] = Field(default_factory=list, alias="equityCurve")
     per_timeframe: dict[str, dict[str, float]] = Field(default_factory=dict, alias="perTimeframe")
     per_session: dict[str, dict[str, float]] = Field(default_factory=dict, alias="perSession")
     per_concept: dict[str, dict[str, float]] = Field(default_factory=dict, alias="perConcept")
+    by_direction: dict[str, dict[str, float]] = Field(default_factory=dict, alias="byDirection")
     by_level: dict[str, dict[str, float]] = Field(default_factory=dict, alias="byLevel")
     trades: list[dict[str, Any]] = Field(default_factory=list)
     bars_processed: int = Field(default=0, alias="barsProcessed")

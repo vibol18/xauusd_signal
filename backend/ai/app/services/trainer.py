@@ -56,6 +56,7 @@ class Trainer:
             connect_timeout=2,
             read_timeout=3,
             write_timeout=3,
+            init_command="SET time_zone = '+00:00'",
         )
 
     def _read_candles(self, days: int, timeframe: str) -> list[Candle]:
@@ -169,7 +170,13 @@ class Trainer:
         }
         classifier = DirectionClassifier()
         try:
-            metrics["classifier"] = classifier.train(matrix, labels)
+            clf_metrics = classifier.train(matrix, labels)
+            train_samples = int(clf_metrics.get("trainSamples", len(bars)))
+            if 0 < train_samples <= len(bars):
+                train_end_time = int(bars.time[train_samples - 1])
+                clf_metrics["trainEndTime"] = train_end_time
+                classifier.metrics["trainEndTime"] = train_end_time
+            metrics["classifier"] = clf_metrics
         except Exception as exc:
             logger.warning("classifier training failed: %s", exc)
             classifier = self.classifier if self.classifier.ready else DirectionClassifier()
