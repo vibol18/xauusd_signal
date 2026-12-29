@@ -137,13 +137,11 @@ def missing_level_reasons(
     early_conf, early_ml = level_floor("EARLY", thresholds)
     if score < early_conf:
         reasons.append(
-            f"Confluence {score:.0f}% / needs EARLY {early_conf:.0f}%, "
-            f"MEDIUM {thresholds.medium_confluence:.0f}%, STRONG {thresholds.min_confluence:.0f}%"
+            f"Confluence score: current {score:.1f}% | required >= {early_conf:.0f}% (STRONG {thresholds.min_confluence:.0f}%)"
         )
     if model_backed and ml_confidence < early_ml:
         reasons.append(
-            f"ML {ml_confidence:.0f}% / needs EARLY {early_ml:.0f}%, "
-            f"MEDIUM {thresholds.medium_ml_confidence:.0f}%, STRONG {thresholds.min_ml_confidence:.0f}%"
+            f"ML confidence: current {ml_confidence:.1f}% | required >= {early_ml:.0f}% (STRONG {thresholds.min_ml_confidence:.0f}%)"
         )
     return reasons
 
@@ -212,16 +210,17 @@ def evaluate_quality_gates(
     """Second-stage gates that need the signal's computed risk/reward."""
     result = GateResult(blocked=False)
     if thresholds.min_rr > 0 and rr > 0 and rr < thresholds.min_rr:
-        result.reasons.append(f"R:R {rr:.2f} < minimum {thresholds.min_rr:.2f}")
+        result.reasons.append(f"TP1 R:R: current {rr:.2f} | required >= {thresholds.min_rr:.2f}")
     required = thresholds.min_confluence
     if mtf_conflict and adx >= thresholds.adx_trend_min and thresholds.mtf_conflict_penalty > 0:
         required += thresholds.mtf_conflict_penalty
         result.warnings.append(
-            f"MTF conflict in strong trend (ADX {adx:.1f}): confluence floor {required:.1f}"
+            f"MTF conflict penalty (ADX {adx:.1f}): required confluence raised to {required:.1f}%"
         )
     if abs(confluence) < required:
+        label = "Confluence (adjusted)" if mtf_conflict and adx >= thresholds.adx_trend_min and thresholds.mtf_conflict_penalty > 0 else "Confluence score"
         result.reasons.append(
-            f"Confluence {abs(confluence):.1f} < adjusted minimum {required:.1f}"
+            f"{label}: current {abs(confluence):.1f}% | required >= {required:.1f}%"
         )
     result.blocked = bool(result.reasons)
     return result

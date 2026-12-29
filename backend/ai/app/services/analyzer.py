@@ -38,18 +38,12 @@ def _snap_level(target: float, levels: list[float], direction: int, risk: float)
 def _recommendation(
     ml: ensemble_module.EnsembleResult, direction: str | None
 ) -> tuple[str, float]:
-    """Three-way chart recommendation (BUY/SELL/HOLD) and its confidence.
-
-    A live directional signal wins outright. Otherwise the dominant class of the
-    ML three-way output decides, with NO_TRADE mapped to HOLD.
-    """
+    """Single source of truth: return BUY/SELL only for an approved signal, else HOLD."""
     if direction == "BUY":
         return "BUY", round(max(0.0, float(ml.buy)), 2)
     if direction == "SELL":
         return "SELL", round(max(0.0, float(ml.sell)), 2)
-    options = {"BUY": float(ml.buy), "SELL": float(ml.sell), "HOLD": float(ml.no_trade)}
-    action = max(options, key=options.get)
-    return action, round(max(0.0, options[action]), 2)
+    return "HOLD", round(max(0.0, float(max(ml.no_trade, ml.buy, ml.sell))), 2)
 
 
 class Analyzer:
@@ -242,10 +236,13 @@ class Analyzer:
         if cold_start_reason:
             block_reasons.append(cold_start_reason)
         if signed_conf <= 0:
-            block_reasons.append(f"{label} blocked: net confluence {conf.score:+.1f}% opposes {label}")
+            req_sign = f">= +{thresholds.early_confluence:.0f}%" if direction > 0 else f"<= -{thresholds.early_confluence:.0f}%"
+            block_reasons.append(
+                f"{label} Confluence: current {conf.score:+.1f}% | required {req_sign}"
+            )
         if not is_rules_only and opp_ml > side_ml:
             block_reasons.append(
-                f"{label} blocked: ML {label} {side_ml:.1f}% below opposing {opp_ml:.1f}%"
+                f"{label} ML Probability: current {side_ml:.1f}% | required > opposing {opp_ml:.1f}%"
             )
         block_reasons.extend(gates.reasons)
         if block_reasons or gates.blocked:
