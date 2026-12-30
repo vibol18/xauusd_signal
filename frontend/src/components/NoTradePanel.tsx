@@ -31,7 +31,7 @@ export function NoTradePanel() {
     };
   }, [activeTimeframe]);
 
-  const latest = noTrades[0];
+  const latest = noTrades.find((n) => n.timeframe === activeTimeframe) ?? noTrades[0];
   const nowSec = Math.floor(Date.now() / 1000);
   const todaySignals = signals.filter((s) => s.time >= nowSec - 86400);
   const gatePassed = latest ? Math.abs(latest.confluence) >= settings.minConfluence && latest.mlConfidence >= settings.minMlConfidence : false;

@@ -1,5 +1,5 @@
 import type { LineData, UTCTimestamp, WhitespaceData } from 'lightweight-charts';
-import type { Candle, Direction, Signal, Timeframe } from '@/types';
+import type { Candle, ConceptScore, Direction, NoTrade, Signal, Timeframe } from '@/types';
 import { TIMEFRAME_SECONDS } from '@/types';
 import { computeRR } from '@/lib/format';
 
@@ -20,6 +20,8 @@ export interface GoldChartSignal {
   id: string;
   timeframe: Timeframe;
   time: number;
+  candleHigh: number;
+  candleLow: number;
   direction: Direction;
   entry: number;
   tp1: number;
@@ -35,10 +37,24 @@ export interface GoldChartSignal {
   reasons: string[];
 }
 
+export interface GoldRejectedMarker {
+  id: string;
+  timeframe: Timeframe;
+  time: number;
+  candleHigh: number;
+  candleLow: number;
+  bias: 'BUY' | 'SELL' | 'HOLD';
+  confluence: number;
+  mlConfidence: number;
+  reasons: string[];
+  breakdown: ConceptScore[];
+}
+
 export interface GoldSignalsResult {
   trendMa: LineData[];
   trailBands: TrailBands;
   signals: GoldChartSignal[];
+  rejectedMarkers: GoldRejectedMarker[];
   latestSignal: GoldChartSignal | null;
 }
 
@@ -105,13 +121,15 @@ export function computeSteppedAtrTrail(
   return { bands: { bull, bear, latest } };
 }
 
-function toChartSignal(s: Signal, timeOverride?: number): GoldChartSignal {
+function toChartSignal(s: Signal, candle?: Candle): GoldChartSignal {
   const tp1Val = s.rr > 0 ? s.rr : computeRR(s.entry, s.sl, s.tp1);
   const tp2Val = computeRR(s.entry, s.sl, s.tp2);
   return {
     id: s.id,
     timeframe: s.timeframe,
-    time: timeOverride ?? s.time,
+    time: candle ? candle.time : s.time,
+    candleHigh: candle ? candle.high : s.entry,
+    candleLow: candle ? candle.low : s.entry,
     direction: s.direction,
     entry: s.entry,
     tp1: s.tp1,
@@ -128,39 +146,125 @@ function toChartSignal(s: Signal, timeOverride?: number): GoldChartSignal {
   };
 }
 
+function closedCandleMap(candles: Candle[]): { closedMap: Map<number, Candle>; lastClosedTime: number } {
+  const closedMap = new Map<number, Candle>();
+  if (!candles.length) return { closedMap, lastClosedTime: 0 };
+  const limit = candles[candles.length - 1].closed === false ? candles.length - 1 : candles.length;
+  let lastClosedTime = 0;
+  for (let i = 0; i < limit; i++) {
+    const c = candles[i];
+    if (c.closed === false) continue;
+    closedMap.set(c.time, c);
+    if (c.time > lastClosedTime) lastClosedTime = c.time;
+  }
+  return { closedMap, lastClosedTime };
+}
+
+function resolveClosedCandle(
+  closedMap: Map<number, Candle>,
+  lastClosedTime: number,
+  rawTime: number,
+  step: number,
+): Candle | null {
+  const exact = closedMap.get(rawTime);
+  if (exact && exact.time <= lastClosedTime) return exact;
+  const snapped = Math.floor(rawTime / step) * step;
+  if (snapped <= lastClosedTime) {
+    const snappedCandle = closedMap.get(snapped);
+    if (snappedCandle) return snappedCandle;
+  }
+  for (const c of closedMap.values()) {
+    if (rawTime >= c.time && rawTime < c.time + step && c.time <= lastClosedTime) {
+      return c;
+    }
+  }
+  return null;
+}
+
+/**
+ * Closed-candle-only BUY/SELL markers mapped symmetrically from backend signals.
+ * Never attaches a marker to an unclosed forming candle (zero repainting).
+ */
+export function buildTradeMarkers(
+  candles: Candle[],
+  timeframe: Timeframe,
+  backendSignals: Signal[] = [],
+): GoldChartSignal[] {
+  const { closedMap, lastClosedTime } = closedCandleMap(candles);
+  if (!closedMap.size) return [];
+  const step = TIMEFRAME_SECONDS[timeframe];
+  const seenIds = new Set<string>();
+  const out: GoldChartSignal[] = [];
+
+  for (const s of backendSignals) {
+    if (s.timeframe !== timeframe || s.status === 'REJECTED') continue;
+    if (s.direction !== 'BUY' && s.direction !== 'SELL') continue;
+    if (seenIds.has(s.id)) continue;
+    const candle = resolveClosedCandle(closedMap, lastClosedTime, s.time, step);
+    if (!candle) continue;
+    seenIds.add(s.id);
+    out.push(toChartSignal(s, candle));
+  }
+
+  return out.sort((a, b) => a.time - b.time);
+}
+
+/**
+ * Closed-candle-only rejected setup markers derived from backend no-trade records.
+ */
+export function buildRejectedMarkers(
+  candles: Candle[],
+  timeframe: Timeframe,
+  noTrades: NoTrade[] = [],
+): GoldRejectedMarker[] {
+  const { closedMap, lastClosedTime } = closedCandleMap(candles);
+  if (!closedMap.size) return [];
+  const step = TIMEFRAME_SECONDS[timeframe];
+  const byCandleTime = new Map<number, GoldRejectedMarker>();
+
+  for (const nt of noTrades) {
+    if (nt.timeframe !== timeframe) continue;
+    const candle = resolveClosedCandle(closedMap, lastClosedTime, nt.time, step);
+    if (!candle || byCandleTime.has(candle.time)) continue;
+    const bias: GoldRejectedMarker['bias'] = nt.confluence > 0 ? 'BUY' : nt.confluence < 0 ? 'SELL' : 'HOLD';
+    byCandleTime.set(candle.time, {
+      id: nt.id,
+      timeframe: nt.timeframe,
+      time: candle.time,
+      candleHigh: candle.high,
+      candleLow: candle.low,
+      bias,
+      confluence: nt.confluence,
+      mlConfidence: nt.mlConfidence,
+      reasons: nt.reasons,
+      breakdown: nt.breakdown,
+    });
+  }
+
+  return Array.from(byCandleTime.values()).sort((a, b) => a.time - b.time);
+}
+
 /**
  * Single source of truth for chart signal overlays: uses ONLY verified backend
- * signals from DB/WebSocket (never generates client-side BUY/SELL triggers).
+ * signals and rejected setups from DB/WebSocket on closed candles.
  */
 export function calculateSignals(
   candles: Candle[],
   timeframe: Timeframe,
   backendSignals: Signal[] = [],
+  noTrades: NoTrade[] = [],
   selectedSignalId: string | null = null,
 ): GoldSignalsResult {
   const trendMa = computeEma(candles, 21);
   const { bands: trailBands } = computeSteppedAtrTrail(candles, 10, 3.0);
-
-  const closedCount = candles.length > 0 && candles[candles.length - 1].closed === false
-    ? candles.length - 1
-    : candles.length;
-  const step = TIMEFRAME_SECONDS[timeframe];
-  const lastClosedTime = closedCount > 0 ? candles[closedCount - 1].time : 0;
-  const candleTimes = new Set(candles.slice(0, closedCount).map((c) => c.time));
-
-  const chartSignals: GoldChartSignal[] = backendSignals
-    .filter((s) => s.timeframe === timeframe && s.time <= lastClosedTime)
-    .map((s) => {
-      const snapped = Math.floor(s.time / step) * step;
-      return toChartSignal(s, candleTimes.has(snapped) ? snapped : s.time);
-    })
-    .sort((a, b) => a.time - b.time);
+  const chartSignals = buildTradeMarkers(candles, timeframe, backendSignals);
+  const rejectedMarkers = buildRejectedMarkers(candles, timeframe, noTrades);
 
   const selectedBackend = selectedSignalId
-    ? backendSignals.find((s) => s.id === selectedSignalId)
+    ? backendSignals.find((s) => s.id === selectedSignalId && s.status !== 'REJECTED')
     : null;
   const latestBackendForTf = backendSignals
-    .filter((s) => s.timeframe === timeframe)
+    .filter((s) => s.timeframe === timeframe && s.status !== 'REJECTED')
     .sort((a, b) => b.time - a.time)[0] ?? null;
 
   const chosen = selectedBackend ?? latestBackendForTf ?? null;
@@ -170,6 +274,7 @@ export function calculateSignals(
     trendMa,
     trailBands,
     signals: chartSignals,
+    rejectedMarkers,
     latestSignal,
   };
 }

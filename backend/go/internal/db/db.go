@@ -417,14 +417,27 @@ func scanSignal(row scanner) (models.Signal, error) {
 
 // ListSignals returns signals ordered newest-first. An empty status means all.
 func (d *DB) ListSignals(ctx context.Context, limit int, status string) ([]models.Signal, error) {
+	return d.ListSignalsFiltered(ctx, limit, status, "")
+}
+
+// ListSignalsFiltered returns signals ordered newest-first filtered optionally by status and timeframe.
+func (d *DB) ListSignalsFiltered(ctx context.Context, limit int, status, timeframe string) ([]models.Signal, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 50
 	}
 	query := `SELECT ` + signalColumns + ` FROM signals`
+	conds := []string{}
 	args := []any{}
 	if status != "" {
-		query += ` WHERE status=?`
+		conds = append(conds, `status=?`)
 		args = append(args, status)
+	}
+	if timeframe != "" {
+		conds = append(conds, `timeframe=?`)
+		args = append(args, timeframe)
+	}
+	if len(conds) > 0 {
+		query += ` WHERE ` + strings.Join(conds, ` AND `)
 	}
 	query += ` ORDER BY created_at DESC LIMIT ?`
 	args = append(args, limit)
@@ -465,13 +478,23 @@ func (d *DB) ListActiveSignals(ctx context.Context) ([]models.Signal, error) {
 
 // ListNoTrade returns the most recent no-trade decisions.
 func (d *DB) ListNoTrade(ctx context.Context, limit int) ([]models.NoTrade, error) {
+	return d.ListNoTradeFiltered(ctx, limit, "")
+}
+
+// ListNoTradeFiltered returns the most recent no-trade decisions optionally filtered by timeframe.
+func (d *DB) ListNoTradeFiltered(ctx context.Context, limit int, timeframe string) ([]models.NoTrade, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 20
 	}
-	rows, err := d.Pool.QueryContext(ctx, `
-		SELECT id, symbol, timeframe, confluence, ml_confidence, reasons, breakdown,
-			UNIX_TIMESTAMP(created_at)
-		FROM no_trade_decisions ORDER BY created_at DESC LIMIT ?`, limit)
+	query := `SELECT id, symbol, timeframe, confluence, ml_confidence, reasons, breakdown, UNIX_TIMESTAMP(created_at) FROM no_trade_decisions`
+	args := []any{}
+	if timeframe != "" {
+		query += ` WHERE timeframe=?`
+		args = append(args, timeframe)
+	}
+	query += ` ORDER BY created_at DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := d.Pool.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

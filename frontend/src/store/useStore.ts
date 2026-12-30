@@ -25,7 +25,7 @@ import { timeframeOf } from '@/lib/normalize';
 
 export const PREFS_KEY = 'xau_prefs';
 export const THEME_KEY = 'xau_theme';
-export type OverlayKey = 'srZones' | 'orderBlocks' | 'fvgs' | 'emas' | 'fibonacci' | 'supertrend';
+export type OverlayKey = 'srZones' | 'orderBlocks' | 'fvgs' | 'emas' | 'fibonacci' | 'supertrend' | 'rejectedSetups';
 export type Theme = 'dark' | 'light';
 
 export interface Toast {
@@ -170,6 +170,30 @@ interface AppState {
 }
 
 
+function mergeSignals(existing: Signal[], incoming: Signal[]): Signal[] {
+  const byId = new Map<string, Signal>();
+  for (const s of existing) byId.set(s.id, s);
+  for (const s of incoming) byId.set(s.id, s);
+  return Array.from(byId.values()).sort((a, b) => b.time - a.time).slice(0, 1000);
+}
+
+function mergeNoTrades(existing: NoTrade[], incoming: NoTrade[]): NoTrade[] {
+  const byId = new Map<string, NoTrade>();
+  for (const n of existing) byId.set(n.id, n);
+  for (const n of incoming) byId.set(n.id, n);
+  const perTfCount = new Map<string, number>();
+  const kept: NoTrade[] = [];
+  const sorted = Array.from(byId.values()).sort((a, b) => b.time - a.time);
+  for (const item of sorted) {
+    const count = perTfCount.get(item.timeframe) ?? 0;
+    if (count >= 300) continue;
+    perTfCount.set(item.timeframe, count + 1);
+    kept.push(item);
+    if (kept.length >= 1000) break;
+  }
+  return kept;
+}
+
 export const useStore = create<AppState>((set, get) => ({
   candlesByTimeframe: {},
   candleLoading: {},
@@ -186,7 +210,7 @@ export const useStore = create<AppState>((set, get) => ({
   },
   prefs: loadPrefs(),
   alertPreferences: loadPrefs(),
-  overlays: { srZones: true, orderBlocks: true, fvgs: true, emas: true, fibonacci: false, supertrend: true },
+  overlays: { srZones: true, orderBlocks: true, fvgs: true, emas: true, fibonacci: false, supertrend: true, rejectedSetups: true },
   selectedSignalId: null,
   wsStatus: 'connecting',
   wsLastMessageAt: 0,
@@ -214,9 +238,26 @@ export const useStore = create<AppState>((set, get) => ({
     candleControllers.set(tf, controller);
     set((state) => ({ candleLoading: { ...state.candleLoading, [tf]: true } }));
     try {
-      const candles = await getCandles(tf, { limit: 500, signal: controller.signal });
+      const [candlesRes, sigsRes, ntRes] = await Promise.allSettled([
+        getCandles(tf, { limit: 500, signal: controller.signal }),
+        getSignals({ timeframe: tf, limit: 500, signal: controller.signal }),
+        getNoTrade({ timeframe: tf, limit: 500, signal: controller.signal }),
+      ]);
       if (controller.signal.aborted) return;
-      get().setCandles(tf, candles);
+      if (candlesRes.status === 'fulfilled') {
+        get().setCandles(tf, candlesRes.value);
+      } else if (isNetworkError(candlesRes.reason)) {
+        get().setCandles(tf, []);
+        set({ demoMode: true });
+      } else {
+        get().setCandles(tf, []);
+      }
+      if (sigsRes.status === 'fulfilled' && sigsRes.value.length) {
+        set((state) => ({ signals: mergeSignals(state.signals, sigsRes.value) }));
+      }
+      if (ntRes.status === 'fulfilled' && ntRes.value.length) {
+        set((state) => ({ noTrades: mergeNoTrades(state.noTrades, ntRes.value) }));
+      }
     } catch (error) {
       if (controller.signal.aborted) return;
       if (isNetworkError(error)) {
@@ -236,10 +277,11 @@ export const useStore = create<AppState>((set, get) => ({
     const controller = new AbortController();
     bootstrapController = controller;
     const signal = controller.signal;
+    const activeTf = get().activeTimeframe;
 
     const settled = await Promise.allSettled([
-      getSignals({ limit: 100, signal }),
-      getNoTrade({ limit: 20, signal }),
+      getSignals({ limit: 500, signal }),
+      getNoTrade({ timeframe: activeTf, limit: 300, signal }),
       getStats(signal),
       getCalendar(signal),
       getSettings(signal),
@@ -248,10 +290,10 @@ export const useStore = create<AppState>((set, get) => ({
 
     const [signals, noTrades, stats, calendar, settings] = settled;
     let offline = false;
-    const patch: Partial<AppState> = { signals: [], noTrades: [], stats: null, calendar: [] };
-    if (signals.status === 'fulfilled') patch.signals = signals.value;
+    const patch: Partial<AppState> = { stats: null, calendar: [] };
+    if (signals.status === 'fulfilled') patch.signals = mergeSignals(get().signals, signals.value);
     else if (isNetworkError(signals.reason)) offline = true;
-    if (noTrades.status === 'fulfilled') patch.noTrades = noTrades.value;
+    if (noTrades.status === 'fulfilled') patch.noTrades = mergeNoTrades(get().noTrades, noTrades.value);
     else if (isNetworkError(noTrades.reason)) offline = true;
     if (stats.status === 'fulfilled') patch.stats = stats.value;
     else if (isNetworkError(stats.reason)) offline = true;
@@ -397,15 +439,12 @@ export const useStore = create<AppState>((set, get) => ({
       ),
     })),
 
-  setSignals: (signals) => set({ signals: [...signals].sort((a, b) => b.time - a.time).slice(0, 500) }),
+  setSignals: (signals) => set({ signals: mergeSignals([], signals) }),
 
   applyNoTrade: (noTrade) =>
-    set((state) => {
-      if (state.noTrades.some((n) => n.id === noTrade.id)) return state;
-      return { noTrades: [noTrade, ...state.noTrades].sort((a, b) => b.time - a.time).slice(0, 30) };
-    }),
+    set((state) => ({ noTrades: mergeNoTrades(state.noTrades, [noTrade]) })),
 
-  setNoTrades: (items) => set({ noTrades: [...items].sort((a, b) => b.time - a.time).slice(0, 30) }),
+  setNoTrades: (items) => set((state) => ({ noTrades: mergeNoTrades(state.noTrades, items) })),
   setStats: (stats) => set({ stats }),
   setCalendar: (calendar) => set({ calendar }),
   setSettings: (settings) => set({ settings }),

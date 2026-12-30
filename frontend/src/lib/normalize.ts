@@ -73,7 +73,7 @@ function directionOf(value: unknown): Direction {
 
 function statusOf(value: unknown): SignalStatus {
   const status = str(value).toUpperCase();
-  const valid: SignalStatus[] = ['PENDING', 'OPEN', 'TP1', 'TP2', 'TP3', 'SL', 'CLOSED', 'EXPIRED'];
+  const valid: SignalStatus[] = ['PENDING', 'OPEN', 'TP1', 'TP2', 'TP3', 'SL', 'CLOSED', 'EXPIRED', 'REJECTED'];
   return valid.includes(status as SignalStatus) ? (status as SignalStatus) : 'OPEN';
 }
 

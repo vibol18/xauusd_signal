@@ -79,7 +79,8 @@ func (s *server) signals(c *gin.Context) {
 			return
 		}
 	}
-	signals, err := s.deps.DB.ListSignals(ctx, s.queryInt(c, "limit", 50, 500), status)
+	tf := strings.ToUpper(strings.TrimSpace(c.Query("timeframe")))
+	signals, err := s.deps.DB.ListSignalsFiltered(ctx, s.queryInt(c, "limit", 100, 500), status, tf)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "signal lookup failed"})
 		return
@@ -91,7 +92,8 @@ func (s *server) signals(c *gin.Context) {
 func (s *server) noTrade(c *gin.Context) {
 	ctx, cancel := s.dbContext(c)
 	defer cancel()
-	items, err := s.deps.DB.ListNoTrade(ctx, s.queryInt(c, "limit", 20, 500))
+	tf := strings.ToUpper(strings.TrimSpace(c.Query("timeframe")))
+	items, err := s.deps.DB.ListNoTradeFiltered(ctx, s.queryInt(c, "limit", 50, 500), tf)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "no-trade lookup failed"})
 		return
@@ -137,18 +139,13 @@ func (s *server) fallbackRecommendation(c *gin.Context, tf string) (engine.Recom
 		}
 	}
 	var bestNT *models.NoTrade
-	if items, err := s.deps.DB.ListNoTrade(ctx, 20); err == nil {
-		for i := range items {
-			if strings.EqualFold(items[i].Timeframe, tf) {
-				bestNT = &items[i]
-				break
-			}
-		}
+	if items, err := s.deps.DB.ListNoTradeFiltered(ctx, 1, tf); err == nil && len(items) > 0 {
+		bestNT = &items[0]
 	}
 	var bestSig *models.Signal
-	if sigs, err := s.deps.DB.ListSignals(ctx, 20, ""); err == nil {
+	if sigs, err := s.deps.DB.ListSignalsFiltered(ctx, 10, "", tf); err == nil {
 		for i := range sigs {
-			if strings.EqualFold(sigs[i].Timeframe, tf) && sigs[i].Status != models.StatusRejected {
+			if sigs[i].Status != models.StatusRejected {
 				bestSig = &sigs[i]
 				break
 			}

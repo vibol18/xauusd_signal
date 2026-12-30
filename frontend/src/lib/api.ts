@@ -210,10 +210,11 @@ export async function getCandles(
 }
 
 export async function getSignals(
-  options: { limit?: number; status?: SignalStatus; signal?: AbortSignal } = {},
+  options: { limit?: number; status?: SignalStatus; timeframe?: Timeframe; signal?: AbortSignal } = {},
 ): Promise<Signal[]> {
   const params = new URLSearchParams({ limit: String(options.limit ?? 100) });
   if (options.status) params.set('status', options.status);
+  if (options.timeframe) params.set('timeframe', options.timeframe);
   const payload = await request<unknown>(`/api/v1/signals?${params.toString()}`, { signal: options.signal });
   return unwrapArray(payload, 'signals')
     .map(normalizeSignal)
@@ -222,9 +223,11 @@ export async function getSignals(
 }
 
 export async function getNoTrade(
-  options: { limit?: number; signal?: AbortSignal } = {},
+  options: { limit?: number; timeframe?: Timeframe; signal?: AbortSignal } = {},
 ): Promise<NoTrade[]> {
-  const payload = await request<unknown>(`/api/v1/no-trade?limit=${options.limit ?? 20}`, { signal: options.signal });
+  const params = new URLSearchParams({ limit: String(options.limit ?? 50) });
+  if (options.timeframe) params.set('timeframe', options.timeframe);
+  const payload = await request<unknown>(`/api/v1/no-trade?${params.toString()}`, { signal: options.signal });
   return unwrapArray(payload, 'decisions')
     .map(normalizeNoTrade)
     .filter((n): n is NoTrade => n !== null)

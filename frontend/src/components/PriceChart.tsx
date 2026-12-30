@@ -11,19 +11,19 @@ import {
   type IPriceLine,
   type ISeriesApi,
   type MouseEventParams,
-  type SeriesMarker,
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts';
 import { Activity, Bot, CandlestickChart, Copy, Eye, EyeOff, Layers3, Sparkles, TrendingUp, X } from 'lucide-react';
 import { STATUS_LABEL, STATUS_TONE, TIMEFRAME_SECONDS, TIMEFRAMES, type Candle, type Timeframe } from '@/types';
 import { formatDateTime, formatPrice, formatTime } from '@/lib/format';
-import { computeEma, type GoldChartSignal } from '@/lib/goldSignals';
+import { computeEma, type GoldChartSignal, type GoldRejectedMarker } from '@/lib/goldSignals';
 import { useGoldSignals } from '@/hooks/useGoldSignals';
 import { selectActiveCandles, useStore, type OverlayKey } from '@/store/useStore';
 import { useDrawingsStore } from '@/store/useDrawingsStore';
 import { DrawingLayer } from '@/components/chart/DrawingLayer';
 import { DrawingToolbar } from '@/components/chart/DrawingToolbar';
+import { MarkerOverlay } from '@/components/chart/MarkerOverlay';
 import { RecommendationBadge } from '@/components/chart/RecommendationBadge';
 
 const TF_SHORT_LABELS: Record<Timeframe, string> = {
@@ -140,6 +140,7 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
   const [shapes, setShapes] = useState<Shape[]>([]);
   const [panelMode, setPanelMode] = useState<'none' | 'ai' | 'trade'>('none');
   const [copiedTrade, setCopiedTrade] = useState(false);
+  const [selectedRejected, setSelectedRejected] = useState<GoldRejectedMarker | null>(null);
 
   const candles = useStore(selectActiveCandles);
   const marketStatus = useStore((state) => state.marketStatus);
@@ -154,9 +155,22 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
   const toggleOverlay = useStore((state) => state.toggleOverlay);
   const selectedSignalId = useStore((state) => state.selectedSignalId);
 
-  const goldSignals = useGoldSignals(chartCandles, activeTimeframe, signals, selectedSignalId);
+  const goldSignals = useGoldSignals(chartCandles, activeTimeframe, signals, noTrades, selectedSignalId);
   const activeSignal = goldSignals.latestSignal;
   const latestTrail = goldSignals.trailBands.latest;
+
+  useEffect(() => {
+    setSelectedRejected(null);
+  }, [activeTimeframe]);
+
+  useEffect(() => {
+    if (!selectedRejected) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedRejected(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedRejected]);
 
   // Load persisted drawings for the symbol once on mount.
   const loadDrawings = useDrawingsStore((s) => s.load);
@@ -423,33 +437,9 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
     series.bullTrail.setData(overlays.supertrend ? goldSignals.trailBands.bull : []);
     series.bearTrail.setData(overlays.supertrend ? goldSignals.trailBands.bear : []);
 
-    const step = TIMEFRAME_SECONDS[activeTimeframe];
-    const lastCandleInSeries = chartCandles[chartCandles.length - 1];
-    const prevCandleInSeries = chartCandles[chartCandles.length - 2];
-    const lastClosedTime = lastCandleInSeries
-      ? (lastCandleInSeries.closed !== false ? lastCandleInSeries.time : (prevCandleInSeries?.time ?? lastCandleInSeries.time))
-      : 0;
-    const lastClosedBoundary = lastClosedTime + step;
-    const candleTimes = new Set(chartCandles.map((c) => c.time));
-    const markers: SeriesMarker<UTCTimestamp>[] = chartCandles.length ? goldSignals.signals
-      .filter((signal) => signal.time < lastClosedBoundary)
-      .slice(-25)
-      .flatMap((signal): SeriesMarker<UTCTimestamp>[] => {
-        const snapped = Math.floor(signal.time / step) * step;
-        if (!candleTimes.has(snapped) || snapped > lastClosedTime) return [];
-        const isBuy = signal.direction === 'BUY';
-        return [{
-          id: signal.id,
-          time: snapped as UTCTimestamp,
-          position: isBuy ? 'belowBar' : 'aboveBar',
-          color: isBuy ? '#089981' : '#F23645',
-          shape: isBuy ? 'arrowUp' : 'arrowDown',
-          text: isBuy ? 'Buy' : 'Sell',
-          size: 1.5,
-        }];
-      })
-      .sort((a, b) => (a.time as number) - (b.time as number)) : [];
-    series.candle.setMarkers(markers);
+    // Clear native canvas markers; MarkerOverlay renders big BUY/SELL arrows and
+    // rejected setup dots at z-30 strictly above zones, lines, and drawings.
+    series.candle.setMarkers([]);
 
     if (!candleData.length) {
       fittedTimeframeRef.current = null;
@@ -650,6 +640,17 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
                 />
               ))}
             </svg>
+            <MarkerOverlay
+              chart={chartRef}
+              series={seriesRef}
+              container={containerRef}
+              candles={chartCandles}
+              signals={goldSignals.signals}
+              rejectedMarkers={goldSignals.rejectedMarkers}
+              showRejected={overlays.rejectedSetups}
+              onSelectSignal={onSelectSignal}
+              onSelectRejected={setSelectedRejected}
+            />
 
             {/* Ask AI / Trade Overlay Drawer */}
             {panelMode !== 'none' && (
@@ -747,7 +748,7 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
                 <span className={`text-xs font-extrabold tracking-wide ${activeSignal.direction === 'BUY' ? 'text-[#089981]' : 'text-[#F23645]'}`}>
                   SIGNAL: {activeSignal.direction}
                 </span>
-                <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${STATUS_TONE[activeSignal.status]}`}>
+                <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${STATUS_TONE[activeSignal.status].chip}`}>
                   {STATUS_LABEL[activeSignal.status]}
                 </span>
               </div>
@@ -844,6 +845,17 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
         >
           {indicatorsVisible ? <Eye size={12} /> : <EyeOff size={12} />} {indicatorsVisible ? 'Hide Indicators' : 'Show Indicators'}
         </button>
+        <button
+          type="button"
+          onClick={() => toggleOverlay('rejectedSetups')}
+          aria-pressed={overlays.rejectedSetups}
+          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
+            overlays.rejectedSetups ? 'border-slate-500/70 bg-slate-700/40 text-fg' : 'border-line bg-elevated/60 text-muted hover:text-fg'
+          }`}
+        >
+          {overlays.rejectedSetups ? <Eye size={12} /> : <EyeOff size={12} />}
+          {overlays.rejectedSetups ? 'Hide Rejected' : 'Show Rejected'} ({goldSignals.rejectedMarkers.length})
+        </button>
         <span className="mx-1 hidden h-4 w-px bg-line sm:inline-block" aria-hidden="true" />
         {OVERLAY_OPTIONS.map(({ key, label, icon: Icon }) => (
           <button
@@ -859,9 +871,86 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
           </button>
         ))}
         <span className="ml-auto hidden font-mono text-[10px] text-muted sm:block">
-          {chartCandles.length} bars · UTC · click a marker to inspect
+          {chartCandles.length} bars · {goldSignals.signals.length} signals · UTC · click a marker to inspect
         </span>
       </footer>
+
+      {selectedRejected && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm"
+          onMouseDown={(e) => { if (e.target === e.currentTarget) setSelectedRejected(null); }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="rejected-marker-title"
+            className="w-full max-w-lg rounded-xl border border-line bg-panel p-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-line pb-2.5">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="rounded border border-slate-500/50 bg-slate-700/50 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-200">
+                    REJECTED {selectedRejected.bias}
+                  </span>
+                  <span className="font-mono text-xs text-muted">
+                    {selectedRejected.timeframe} · {formatDateTime(selectedRejected.time)}
+                  </span>
+                </div>
+                <h3 id="rejected-marker-title" className="mt-1.5 text-sm font-semibold text-fg">
+                  Setup blocked on closed candle
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedRejected(null)}
+                aria-label="Close rejected setup details"
+                className="rounded border border-line bg-elevated p-1.5 text-muted hover:text-fg"
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-xs">
+              <div className="rounded border border-line bg-elevated/60 px-2.5 py-1.5">
+                <span className="text-[10px] text-muted">Confluence: </span>
+                <span className="font-semibold text-fg">{selectedRejected.confluence.toFixed(1)}%</span>
+              </div>
+              <div className="rounded border border-line bg-elevated/60 px-2.5 py-1.5">
+                <span className="text-[10px] text-muted">ML Confidence: </span>
+                <span className="font-semibold text-fg">{selectedRejected.mlConfidence.toFixed(1)}%</span>
+              </div>
+            </div>
+
+            <h4 className="mt-3 text-[10px] font-bold uppercase tracking-widest text-muted">Rejection Reasons</h4>
+            <ul className="mt-1.5 max-h-60 space-y-1.5 overflow-y-auto pr-1 text-xs">
+              {selectedRejected.reasons.length ? selectedRejected.reasons.map((reason, idx) => {
+                const pipeMatch = reason.match(/^(.+?):\s*current\s+([^|]+?)\s*\|\s*required\s+(.+)$/i);
+                return (
+                  <li key={`${reason}-${idx}`} className="rounded border border-line bg-elevated/50 px-2.5 py-1.5 text-fg">
+                    <div className="font-medium">{pipeMatch ? pipeMatch[1] : reason}</div>
+                    {pipeMatch && (
+                      <div className="mt-0.5 flex flex-wrap gap-3 font-mono text-[10px]">
+                        <span className="text-bear">Current: {pipeMatch[2].trim()}</span>
+                        <span className="text-muted">Required: {pipeMatch[3].trim()}</span>
+                      </div>
+                    )}
+                  </li>
+                );
+              }) : <li className="text-muted">No rejection reason recorded.</li>}
+            </ul>
+
+            <div className="mt-3 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setSelectedRejected(null)}
+                className="rounded border border-line bg-elevated px-3 py-1.5 text-xs font-semibold text-fg hover:border-gold/50"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 });

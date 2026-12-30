@@ -18,7 +18,7 @@ export const TIMEFRAME_SECONDS: Record<Timeframe, number> = {
 
 export type Direction = 'BUY' | 'SELL';
 export type SignalLevel = 'STRONG' | 'MEDIUM' | 'EARLY';
-export type SignalStatus = 'PENDING' | 'OPEN' | 'TP1' | 'TP2' | 'TP3' | 'SL' | 'CLOSED' | 'EXPIRED';
+export type SignalStatus = 'PENDING' | 'OPEN' | 'TP1' | 'TP2' | 'TP3' | 'SL' | 'CLOSED' | 'EXPIRED' | 'REJECTED';
 export type SessionName = 'ASIA' | 'LONDON' | 'NEW_YORK' | 'LONDON_NY_OVERLAP' | 'UNKNOWN';
 export type Impact = 'high' | 'medium' | 'low';
 
@@ -277,6 +277,7 @@ export const STATUS_LABEL: Record<SignalStatus, string> = {
   SL: 'SL hit',
   CLOSED: 'Closed',
   EXPIRED: 'Expired',
+  REJECTED: 'Rejected',
 };
 
 export function statusLabel(status: SignalStatus): string {
@@ -324,6 +325,11 @@ export const STATUS_TONE: Record<SignalStatus, { text: string; chip: string; dot
     text: 'text-muted',
     chip: 'border-line bg-elevated text-muted',
     dot: 'bg-muted',
+  },
+  REJECTED: {
+    text: 'text-muted',
+    chip: 'border-slate-600/70 bg-slate-700/40 text-slate-300',
+    dot: 'bg-slate-400',
   },
 };
 
