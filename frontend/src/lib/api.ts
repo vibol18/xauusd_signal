@@ -10,6 +10,7 @@ import type {
   SignalStatus,
   Stats,
   Timeframe,
+  TrendBacktestResponse,
 } from '@/types';
 import type { ChartLayout, Drawing } from '@/types/drawing';
 import type { Recommendation, RecommendationAction } from '@/types/recommendation';
@@ -272,6 +273,10 @@ function toRecommendation(payload: unknown): Recommendation {
     sell: num(rec.sell),
     hold: num(rec.hold, 100),
     reason: str(rec.reason),
+    lastScanTime: num(rec.lastScanTime),
+    latestCandleTime: num(rec.latestCandleTime),
+    scanLagCandles: num(rec.scanLagCandles),
+    scanStale: Boolean(rec.scanStale),
     updatedAt: str(rec.updatedAt),
   };
 }
@@ -296,6 +301,17 @@ export async function postBacktest(body: BacktestRequest, signal?: AbortSignal):
     signal,
   });
   return normalizeBacktest(payload, body);
+}
+
+export async function postTrendBacktest(
+  body: { days?: number; spreadPips?: number; slippagePips?: number; timeframes?: string[] } = {},
+  signal?: AbortSignal,
+): Promise<TrendBacktestResponse> {
+  return request<TrendBacktestResponse>('/api/v1/backtest-trend', {
+    method: 'POST',
+    body,
+    signal,
+  });
 }
 
 // ---- Chart drawings ------------------------------------------------------

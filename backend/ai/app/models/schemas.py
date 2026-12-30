@@ -213,9 +213,24 @@ class HealthResponse(WireModel):
     torch_available: bool = Field(default=False, alias="torchAvailable")
 
 
+class TrendBacktestRequest(WireModel):
+    days: int = 183
+    spread_pips: float = Field(default=25.0, ge=0.0, le=500.0, alias="spreadPips")
+    slippage_pips: float = Field(default=5.0, ge=0.0, le=200.0, alias="slippagePips")
+    initial_balance: float = Field(default=10_000.0, alias="initialBalance")
+    timeframes: list[str] = Field(default_factory=lambda: ["M5", "M15", "M30", "H1", "H4", "D1"])
+
+
+class TrendBacktestResponse(WireModel):
+    days: int = 183
+    spread_pips: float = Field(default=25.0, alias="spreadPips")
+    slippage_pips: float = Field(default=5.0, alias="slippagePips")
+    results: list[dict[str, Any]] = Field(default_factory=list)
+
+
 __all__ = [
     "AnalyzeRequest", "AnalyzeResponse", "BacktestRequest", "BacktestResponse", "Candle",
     "ConceptScore", "HealthResponse", "MLResult", "MarketContext", "ModelInfo",
     "ModelsResponse", "NewsEvent", "NoTrade", "Signal", "Thresholds", "TrainRequest",
-    "TrainResponse", "WireModel",
+    "TrainResponse", "TrendBacktestRequest", "TrendBacktestResponse", "WireModel",
 ]

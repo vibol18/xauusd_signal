@@ -210,7 +210,7 @@ export const useStore = create<AppState>((set, get) => ({
   },
   prefs: loadPrefs(),
   alertPreferences: loadPrefs(),
-  overlays: { srZones: true, orderBlocks: true, fvgs: true, emas: true, fibonacci: false, supertrend: true, trendSignals: true, rejectedSetups: true },
+  overlays: { srZones: false, orderBlocks: false, fvgs: false, emas: true, fibonacci: false, supertrend: true, trendSignals: true, rejectedSetups: true },
   selectedSignalId: null,
   wsStatus: 'connecting',
   wsLastMessageAt: 0,

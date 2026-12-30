@@ -1,15 +1,44 @@
 import { Ban, ChevronDown, ShieldAlert } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { TIMEFRAME_SECONDS, type ConceptScore, type NoTrade } from '@/types';
 import { formatDateTime, formatTime } from '@/lib/format';
 import { getRecommendation } from '@/lib/api';
 import type { Recommendation } from '@/types/recommendation';
-import { useStore } from '@/store/useStore';
+import { selectActiveCandles, useStore } from '@/store/useStore';
+
+const ML_ENSEMBLE_RE = /buy\s+([0-9]+(?:\.[0-9]+)?)\s*\/\s*sell\s+([0-9]+(?:\.[0-9]+)?)\s*\/\s*noTrade\s+([0-9]+(?:\.[0-9]+)?)/i;
+
+function extractMlFromBreakdown(
+  breakdown: ConceptScore[],
+  fallbackConf: number,
+  confluence: number,
+): { buy: number; sell: number } {
+  const item = breakdown.find((b) => b.concept === 'ml.ensemble');
+  if (item) {
+    const match = item.reason.match(ML_ENSEMBLE_RE);
+    if (match) {
+      return { buy: Number(match[1]) || 0, sell: Number(match[2]) || 0 };
+    }
+  }
+  return {
+    buy: confluence > 0 ? fallbackConf : 0,
+    sell: confluence < 0 ? fallbackConf : 0,
+  };
+}
+
+function latestClosedCandleTime(candles: { time: number; closed?: boolean }[]): number {
+  for (let i = candles.length - 1; i >= 0; i--) {
+    if (candles[i].closed !== false) return candles[i].time;
+  }
+  return 0;
+}
 
 export function NoTradePanel() {
   const noTrades = useStore((state) => state.noTrades);
   const signals = useStore((state) => state.signals);
   const activeTimeframe = useStore((state) => state.activeTimeframe);
   const settings = useStore((state) => state.settings);
+  const candles = useStore(selectActiveCandles);
   const [expanded, setExpanded] = useState(false);
   const [rec, setRec] = useState<Recommendation | null>(null);
 
@@ -31,7 +60,7 @@ export function NoTradePanel() {
     };
   }, [activeTimeframe]);
 
-  const latest = noTrades.find((n) => n.timeframe === activeTimeframe) ?? noTrades[0];
+  const latest: NoTrade | undefined = noTrades.find((n) => n.timeframe === activeTimeframe) ?? noTrades[0];
   const nowSec = Math.floor(Date.now() / 1000);
   const todaySignals = signals.filter((s) => s.time >= nowSec - 86400);
   const gatePassed = latest ? Math.abs(latest.confluence) >= settings.minConfluence && latest.mlConfidence >= settings.minMlConfidence : false;
@@ -42,8 +71,19 @@ export function NoTradePanel() {
   const sellReasons = latest
     ? latest.reasons.filter((r) => /\bSELL\b/i.test(r) || (!/\bBUY\b/i.test(r) && !r.includes('opposes')))
     : [];
-  const buyPct = rec?.buy ?? (latest && latest.confluence > 0 ? latest.mlConfidence : 0);
-  const sellPct = rec?.sell ?? (latest && latest.confluence < 0 ? latest.mlConfidence : 0);
+
+  const parsedMl = latest ? extractMlFromBreakdown(latest.breakdown, latest.mlConfidence, latest.confluence) : { buy: 0, sell: 0 };
+  const buyPct = rec && (rec.buy > 0 || rec.sell > 0) ? rec.buy : parsedMl.buy;
+  const sellPct = rec && (rec.buy > 0 || rec.sell > 0) ? rec.sell : parsedMl.sell;
+
+  const closedBarTime = latestClosedCandleTime(candles);
+  const lastScanTime = rec?.lastScanTime || latest?.time || 0;
+  const tfStep = TIMEFRAME_SECONDS[activeTimeframe] || 900;
+  const computedLag = closedBarTime > 0 && lastScanTime > 0 && closedBarTime > lastScanTime
+    ? Math.floor((closedBarTime - lastScanTime) / tfStep)
+    : 0;
+  const lagCandles = rec?.scanLagCandles && rec.scanLagCandles > computedLag ? rec.scanLagCandles : computedLag;
+  const isScanStale = Boolean(rec?.scanStale || lagCandles > 2);
 
   return (
     <section className="panel">
@@ -65,6 +105,18 @@ export function NoTradePanel() {
           )}
         </div>
       </header>
+
+      {isScanStale && (
+        <div className="mx-3 mt-3 flex items-start gap-2 rounded-lg border border-bear/50 bg-bear/10 px-3 py-2 text-xs text-fg sm:mx-4">
+          <ShieldAlert size={14} className="mt-0.5 shrink-0 text-bear" />
+          <div>
+            <span className="font-bold text-bear">Scan stale warning:</span>{' '}
+            last {activeTimeframe} scan ({lastScanTime ? formatDateTime(lastScanTime) : 'none'}) is{' '}
+            <span className="font-mono font-semibold">{lagCandles} candles</span> behind latest closed bar (
+            {closedBarTime ? formatDateTime(closedBarTime) : '—'}).
+          </div>
+        </div>
+      )}
 
       {!latest ? (
         <div className="flex h-44 flex-col items-center justify-center gap-2 p-4 text-center text-muted">

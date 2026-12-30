@@ -252,6 +252,33 @@ export interface BacktestReport {
   equityCurve: EquityPoint[];
 }
 
+export interface TrendBacktestRow {
+  timeframe: string;
+  source: string;
+  bars: number;
+  daysCovered: number;
+  startUtc: string;
+  endUtc: string;
+  spreadPips: number;
+  slippagePips: number;
+  trades: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  profitPips: number;
+  profitUsd: number;
+  profitFactor: number;
+  maxDrawdownPips: number;
+  maxDrawdownPct: number;
+}
+
+export interface TrendBacktestResponse {
+  days: number;
+  spreadPips: number;
+  slippagePips: number;
+  results: TrendBacktestRow[];
+}
+
 export type WSMessage =
   | { type: 'tick'; data: Tick; ts: number }
   | { type: 'price'; data: MarketStatus; ts: number }

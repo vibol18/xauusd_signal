@@ -90,6 +90,14 @@ export function RecommendationBadge({ timeframe }: { timeframe: Timeframe }) {
       >
         <Icon size={11} /> {badge}
       </span>
+      {rec?.scanStale && (
+        <span
+          className="rounded border border-bear/50 bg-bear/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-bear"
+          title={`Last scan ${rec.scanLagCandles ?? 0} candles behind latest closed bar`}
+        >
+          SCAN STALE ({rec.scanLagCandles ?? '>2'} bars)
+        </span>
+      )}
       <span className="font-mono text-[10px] text-muted">
         {rec
           ? `ML Prob: ${mlConf.toFixed(0)}% (req ${minMl}%) · Score: ${confScore > 0 ? '+' : ''}${confScore.toFixed(0)}% (req ${minConf}%)`

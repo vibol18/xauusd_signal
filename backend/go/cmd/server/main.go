@@ -197,18 +197,28 @@ func run() error {
 	if err := tracker.Seed(ctx); err != nil {
 		slog.Warn("tracker seed failed", "error", err)
 	}
-	manager.AddSink(feed.TickSinkFunc(func(tick models.Tick) {
-		if err := tracker.OnTick(ctx, tick); err != nil {
-			slog.Warn("live tick tracker failed", "error", err)
-		}
-	}))
 	seedEconomicCalendar(ctx, database)
 	analyzer := engine.New(cfg, engine.Deps{
 		Store: database, Publisher: redisCache, Alerter: dispatcher,
 		Hub: broadcaster, Candles: store, Tracker: tracker,
 		PriceGuard: priceGuard, CandleStore: database,
 	})
+	if items, err := database.ListNoTrade(ctx, 200); err == nil {
+		for _, item := range items {
+			analyzer.RecordSeededScan(item.Timeframe, item.Time)
+		}
+	}
+	if sigs, err := database.ListSignals(ctx, 100, ""); err == nil {
+		for _, s := range sigs {
+			analyzer.RecordSeededScan(s.Timeframe, s.Time)
+		}
+	}
 
+	manager.AddSink(feed.TickSinkFunc(func(tick models.Tick) {
+		if err := tracker.OnTick(ctx, tick); err != nil {
+			slog.Warn("live tick tracker failed", "error", err)
+		}
+	}))
 	if err := manager.Start(ctx); err != nil {
 		return fmt.Errorf("feed start: %w", err)
 	}
@@ -264,7 +274,7 @@ func run() error {
 			slog.Warn("analysis engine stopped", "error", err)
 		}
 	}()
-	go backfill(ctx, cfg, manager, builder, database)
+	go backfill(ctx, cfg, manager, builder, database, analyzer)
 
 	router := api.New(api.Deps{
 		Config: cfg, DB: database, Cache: redisCache,
@@ -305,7 +315,7 @@ func run() error {
 
 // backfill loads historical candles for every timeframe at startup. It is
 // asynchronous so the HTTP API becomes available immediately.
-func backfill(ctx context.Context, cfg *config.Config, manager *feed.Manager, builder *candle.Builder, database *db.DB) {
+func backfill(ctx context.Context, cfg *config.Config, manager *feed.Manager, builder *candle.Builder, database *db.DB, analyzer *engine.Engine) {
 	for _, tf := range models.CanonicalTimeframes() {
 		if ctx.Err() != nil {
 			return
@@ -327,6 +337,9 @@ func backfill(ctx context.Context, cfg *config.Config, manager *feed.Manager, bu
 			cancel()
 		}
 		slog.Info("backfill complete", "timeframe", tf, "candles", len(candles))
+	}
+	if analyzer != nil {
+		analyzer.CatchUpLatestClosed(ctx)
 	}
 }
 

@@ -93,6 +93,7 @@ type Engine struct {
 	ctxCache       *contextCache
 	seen           map[string]struct{}
 	analysisTFs    map[string]struct{}
+	lastScanByTF   map[string]int64
 	signalMu       sync.Mutex
 	lastSignal     map[string]time.Time
 	statsMu        sync.Mutex
@@ -101,6 +102,15 @@ type Engine struct {
 	buyScore       float64
 	sellScore      float64
 	recommendations map[string]Recommendation
+}
+
+// TimeframeScanStatus summarizes scan freshness vs closed candles for one timeframe.
+type TimeframeScanStatus struct {
+	Timeframe        string `json:"timeframe"`
+	LastScanTime     int64  `json:"lastScanTime"`
+	LatestCandleTime int64  `json:"latestCandleTime"`
+	LagCandles       int64  `json:"lagCandles"`
+	Stale            bool   `json:"stale"`
 }
 
 // EngineSnapshot is a consistent, race-free view of engine runtime status for
@@ -139,6 +149,10 @@ type Recommendation struct {
 	Sell            float64   `json:"sell"`
 	Hold            float64   `json:"hold"`
 	Reason          string    `json:"reason"`
+	LastScanTime    int64     `json:"lastScanTime"`
+	LatestCandleTime int64    `json:"latestCandleTime"`
+	ScanLagCandles  int64     `json:"scanLagCandles"`
+	ScanStale       bool      `json:"scanStale"`
 	UpdatedAt       time.Time `json:"updatedAt"`
 }
 
@@ -146,12 +160,18 @@ func (e *Engine) setRecommendation(rec Recommendation) {
 	if e == nil {
 		return
 	}
+	tf := strings.ToUpper(rec.Timeframe)
+	st := e.TimeframeScanStatus(tf)
+	rec.LastScanTime = st.LastScanTime
+	rec.LatestCandleTime = st.LatestCandleTime
+	rec.ScanLagCandles = st.LagCandles
+	rec.ScanStale = st.Stale
 	rec.UpdatedAt = time.Now().UTC()
 	e.statsMu.Lock()
 	if e.recommendations == nil {
 		e.recommendations = make(map[string]Recommendation)
 	}
-	e.recommendations[strings.ToUpper(rec.Timeframe)] = rec
+	e.recommendations[tf] = rec
 	e.statsMu.Unlock()
 }
 
@@ -161,9 +181,17 @@ func (e *Engine) Recommendation(timeframe string) (Recommendation, bool) {
 		return Recommendation{}, false
 	}
 	e.statsMu.Lock()
-	defer e.statsMu.Unlock()
 	rec, ok := e.recommendations[strings.ToUpper(timeframe)]
-	return rec, ok
+	e.statsMu.Unlock()
+	if !ok {
+		return Recommendation{}, false
+	}
+	st := e.TimeframeScanStatus(timeframe)
+	rec.LastScanTime = st.LastScanTime
+	rec.LatestCandleTime = st.LatestCandleTime
+	rec.ScanLagCandles = st.LagCandles
+	rec.ScanStale = st.Stale
+	return rec, true
 }
 
 // Recommendations returns every timeframe's latest stance, sorted by timeframe.
@@ -201,22 +229,191 @@ func (e *Engine) recordScore(isBuy bool, score float64) {
 // New builds an engine from injected dependencies.
 func New(cfg *config.Config, deps Deps) *Engine {
 	if deps.HTTPClient == nil {
-		deps.HTTPClient = &http.Client{Timeout: 5 * time.Second}
+		deps.HTTPClient = &http.Client{Timeout: 15 * time.Second}
 	}
 	if deps.Candles == nil {
 		deps.Candles = candle.NewStore(cfg.Symbol, 2000)
 	}
 	return &Engine{
-		cfg:        cfg, store: deps.Store, publisher: deps.Publisher,
-		alerter:    deps.Alerter, hub: deps.Hub, candles: deps.Candles,
-		client:     deps.HTTPClient, tracker: deps.Tracker,
-		priceGuard: deps.PriceGuard, candleStore: deps.CandleStore,
-		ctxCache:   newContextCache(), seen: make(map[string]struct{}),
-		analysisTFs: analysisTimeframeSet(cfg), lastSignal: make(map[string]time.Time),
-		lastRun:    time.Time{},
-		buyScore:   0,
-		sellScore:  0,
+		cfg:             cfg, store: deps.Store, publisher: deps.Publisher,
+		alerter:         deps.Alerter, hub: deps.Hub, candles: deps.Candles,
+		client:          deps.HTTPClient, tracker: deps.Tracker,
+		priceGuard:      deps.PriceGuard, candleStore: deps.CandleStore,
+		ctxCache:        newContextCache(), seen: make(map[string]struct{}),
+		analysisTFs:     analysisTimeframeSet(cfg), lastScanByTF: make(map[string]int64),
+		lastSignal:      make(map[string]time.Time),
+		lastRun:         time.Time{},
+		buyScore:        0,
+		sellScore:       0,
 		recommendations: make(map[string]Recommendation),
+	}
+}
+
+func (e *Engine) markAnalyzed(tf string, candleTime int64) {
+	if e == nil || candleTime <= 0 {
+		return
+	}
+	key := strings.ToUpper(strings.TrimSpace(tf))
+	e.statsMu.Lock()
+	if e.lastScanByTF == nil {
+		e.lastScanByTF = make(map[string]int64)
+	}
+	if candleTime > e.lastScanByTF[key] {
+		e.lastScanByTF[key] = candleTime
+	}
+	e.running = true
+	e.lastRun = time.Now().UTC()
+	e.statsMu.Unlock()
+}
+
+func (e *Engine) lastScanTime(tf string) int64 {
+	if e == nil {
+		return 0
+	}
+	key := strings.ToUpper(strings.TrimSpace(tf))
+	e.statsMu.Lock()
+	defer e.statsMu.Unlock()
+	return e.lastScanByTF[key]
+}
+
+// SeedScanTimes initializes per-timeframe scan watermarks from stored signals and no-trade decisions.
+func (e *Engine) SeedScanTimes(ctx context.Context) {
+	if e == nil || e.store == nil {
+		return
+	}
+	if sigs, err := e.store.ListActiveSignals(ctx); err == nil {
+		for _, s := range sigs {
+			e.markAnalyzed(s.Timeframe, s.Time)
+		}
+	}
+}
+
+// RecordSeededScan records an external/DB-loaded scan watermark without updating lastRun clock.
+func (e *Engine) RecordSeededScan(tf string, candleTime int64) {
+	if e == nil || candleTime <= 0 {
+		return
+	}
+	key := strings.ToUpper(strings.TrimSpace(tf))
+	e.statsMu.Lock()
+	if e.lastScanByTF == nil {
+		e.lastScanByTF = make(map[string]int64)
+	}
+	if candleTime > e.lastScanByTF[key] {
+		e.lastScanByTF[key] = candleTime
+	}
+	e.statsMu.Unlock()
+}
+
+// TimeframeScanStatus reports scan lag relative to the latest closed candle for tf.
+func (e *Engine) TimeframeScanStatus(tf string) TimeframeScanStatus {
+	key := strings.ToUpper(strings.TrimSpace(tf))
+	lastScan := e.lastScanTime(key)
+	var latestCandle int64
+	if e != nil && e.candles != nil {
+		if recent := e.candles.Recent(key, 5); len(recent) > 0 {
+			for i := len(recent) - 1; i >= 0; i-- {
+				if recent[i].Closed {
+					latestCandle = recent[i].Time
+					break
+				}
+			}
+		}
+	}
+	var lag int64
+	stale := false
+	if latestCandle > 0 {
+		if lastScan <= 0 {
+			lag = 999
+			stale = true
+		} else if latestCandle > lastScan {
+			dur, err := models.TimeframeDuration(key)
+			if err == nil && dur > 0 {
+				step := int64(dur.Seconds())
+				lag = (latestCandle - lastScan) / step
+				stale = lag > 2
+			}
+		}
+	}
+	return TimeframeScanStatus{
+		Timeframe:        key,
+		LastScanTime:     lastScan,
+		LatestCandleTime: latestCandle,
+		LagCandles:       lag,
+		Stale:            stale,
+	}
+}
+
+// ScanStatus returns scan freshness for every configured analysis timeframe.
+func (e *Engine) ScanStatus() []TimeframeScanStatus {
+	if e == nil {
+		return nil
+	}
+	tfs := make([]string, 0, len(e.analysisTFs))
+	for tf := range e.analysisTFs {
+		tfs = append(tfs, tf)
+	}
+	sort.Strings(tfs)
+	out := make([]TimeframeScanStatus, 0, len(tfs))
+	for _, tf := range tfs {
+		out = append(out, e.TimeframeScanStatus(tf))
+	}
+	return out
+}
+
+// CatchUpLatestClosed evaluates any analysis timeframe whose latest closed candle is
+// newer than the last completed scan (fixes stalls after restarts or downtime gaps).
+func (e *Engine) CatchUpLatestClosed(ctx context.Context) {
+	if e == nil || e.candles == nil {
+		return
+	}
+	if e.priceGuard != nil && !e.priceGuard.Healthy() {
+		slog.Warn("catch-up scan deferred: market data unhealthy")
+		return
+	}
+	tfs := make([]string, 0, len(e.analysisTFs))
+	for tf := range e.analysisTFs {
+		tfs = append(tfs, tf)
+	}
+	sort.Strings(tfs)
+	for _, tf := range tfs {
+		if ctx.Err() != nil {
+			return
+		}
+		recent := e.candles.Recent(tf, 200)
+		var latestClosed *models.Candle
+		for i := len(recent) - 1; i >= 0; i-- {
+			if recent[i].Closed {
+				c := recent[i]
+				latestClosed = &c
+				break
+			}
+		}
+		if latestClosed == nil && e.store != nil && e.cfg != nil {
+			if fetched, err := e.store.GetCandles(ctx, e.cfg.Symbol, tf, 5); err == nil {
+				for i := len(fetched) - 1; i >= 0; i-- {
+					if fetched[i].Closed {
+						c := fetched[i]
+						latestClosed = &c
+						break
+					}
+				}
+			}
+		}
+		if latestClosed == nil {
+			continue
+		}
+		lastScan := e.lastScanTime(tf)
+		if latestClosed.Time <= lastScan {
+			// Ensure in-memory recommendation exists after startup even if DB already had the bar.
+			if _, ok := e.Recommendation(tf); ok {
+				continue
+			}
+		}
+		if err := e.Analyze(ctx, *latestClosed); err != nil {
+			slog.Warn("catch-up analysis failed", "timeframe", tf, "time", latestClosed.Time, "error", err)
+		} else {
+			slog.Info("catch-up analysis complete", "timeframe", tf, "time", latestClosed.Time)
+		}
 	}
 }
 
@@ -247,10 +444,14 @@ func (e *Engine) Run(ctx context.Context, candles <-chan models.Candle) error {
 		e.running = false
 		e.statsMu.Unlock()
 	}()
+	catchUpTicker := time.NewTicker(60 * time.Second)
+	defer catchUpTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-catchUpTicker.C:
+			e.CatchUpLatestClosed(ctx)
 		case c, ok := <-candles:
 			if !ok {
 				return errors.New("engine: candle channel closed")
@@ -258,7 +459,10 @@ func (e *Engine) Run(ctx context.Context, candles <-chan models.Candle) error {
 			if !c.Closed {
 				continue
 			}
-			e.markRun(time.Now().UTC())
+			if e.priceGuard != nil && !e.priceGuard.Healthy() {
+				slog.Warn("market data unhealthy; new signals blocked", "timeframe", c.Timeframe, "time", c.Time)
+				continue
+			}
 			key := fmt.Sprintf("%s:%d", c.Timeframe, c.Time)
 			if _, duplicate := e.seen[key]; duplicate {
 				continue
@@ -266,10 +470,6 @@ func (e *Engine) Run(ctx context.Context, candles <-chan models.Candle) error {
 			e.seen[key] = struct{}{}
 			if len(e.seen) > 2048 {
 				e.seen = make(map[string]struct{})
-			}
-			if e.priceGuard != nil && !e.priceGuard.Healthy() {
-				slog.Warn("market data unhealthy; new signals blocked", "timeframe", c.Timeframe, "time", c.Time)
-				continue
 			}
 			if e.hub != nil {
 				e.hub.Broadcast(models.WSMessage{Type: "candle", Data: c, TS: time.Now().UnixMilli()})
@@ -293,7 +493,9 @@ func (e *Engine) Run(ctx context.Context, candles <-chan models.Candle) error {
 			if !e.analyses(c.Timeframe) {
 				continue
 			}
+			e.markRun(time.Now().UTC())
 			if err := e.Analyze(ctx, c); err != nil {
+				delete(e.seen, key)
 				slog.Warn("analysis failed", "timeframe", c.Timeframe, "time", c.Time, "error", err)
 			}
 		}
@@ -373,7 +575,7 @@ func (e *Engine) Analyze(ctx context.Context, c models.Candle) error {
 	if err != nil {
 		return fmt.Errorf("engine: marshal request: %w", err)
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost,
 		e.cfg.ServerURL()+"/analyze", bytes.NewReader(body))
@@ -398,6 +600,7 @@ func (e *Engine) Analyze(ctx context.Context, c models.Candle) error {
 	if err := e.handleResult(ctx, c, result); err != nil {
 		return err
 	}
+	e.markAnalyzed(c.Timeframe, c.Time)
 	slog.Debug("analysis complete", "timeframe", c.Timeframe, "time", c.Time,
 		"ms", time.Since(started).Milliseconds(), "latencyMs", result.LatencyMs)
 	return nil

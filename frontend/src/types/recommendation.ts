@@ -14,6 +14,10 @@ export interface Recommendation {
   sell: number;
   hold: number;
   reason: string;
+  lastScanTime?: number;
+  latestCandleTime?: number;
+  scanLagCandles?: number;
+  scanStale?: boolean;
   updatedAt: string;
 }
 

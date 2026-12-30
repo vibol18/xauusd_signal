@@ -61,6 +61,7 @@ func New(d Deps) *gin.Engine {
 		v1.POST("/auth/register", s.register)
 		v1.POST("/auth/hash", d.Auth.Middleware(), s.hash)
 		v1.POST("/backtest", d.Auth.Middleware(), s.backtest)
+		v1.POST("/backtest-trend", s.backtestTrend)
 		v1.POST("/push-subscribe", s.pushSubscribe)
 
 		// User chart drawings and saved layouts (JWT protected, owner-scoped).
@@ -222,6 +223,8 @@ func (s *server) health(c *gin.Context) {
 	engineLastRun := "--:--"
 	engineBuyScore := 0
 	engineSellScore := 0
+	var scanStatus []engine.TimeframeScanStatus
+	staleScanWarnings := []string{}
 	if s.deps.Engine != nil {
 		snap := s.deps.Engine.Snapshot()
 		if snap.Running {
@@ -232,6 +235,12 @@ func (s *server) health(c *gin.Context) {
 		}
 		engineBuyScore = int(snap.BuyScore)
 		engineSellScore = int(snap.SellScore)
+		scanStatus = s.deps.Engine.ScanStatus()
+		for _, st := range scanStatus {
+			if st.Stale {
+				staleScanWarnings = append(staleScanWarnings, st.Timeframe)
+			}
+		}
 	}
 
 	c.JSON(code, gin.H{
@@ -251,5 +260,7 @@ func (s *server) health(c *gin.Context) {
 		"lastRun":          engineLastRun,
 		"buyScore":         engineBuyScore,
 		"sellScore":        engineSellScore,
+		"scanStatus":       scanStatus,
+		"staleScanWarnings": staleScanWarnings,
 	})
 }

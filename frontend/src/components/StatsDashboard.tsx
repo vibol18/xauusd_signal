@@ -3,8 +3,8 @@ import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import { Activity, RefreshCw, Target, TrendingDown, TrendingUp } from 'lucide-react';
-import { TIMEFRAMES, type BacktestReport, type Timeframe } from '@/types';
-import { getStats, postBacktest } from '@/lib/api';
+import { TIMEFRAMES, type BacktestReport, type Timeframe, type TrendBacktestRow } from '@/types';
+import { getStats, postBacktest, postTrendBacktest } from '@/lib/api';
 import { conceptLabel } from '@/types';
 import { formatDateTime, formatPips } from '@/lib/format';
 import { useStore } from '@/store/useStore';
@@ -137,7 +137,101 @@ function BacktestPanel() {
           </div>
         )}
       </div>
+
+      <TrendBacktestPanel />
     </section>
+  );
+}
+
+function TrendBacktestPanel() {
+  const [rows, setRows] = useState<TrendBacktestRow[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [spreadPips, setSpreadPips] = useState(25);
+  const [slippagePips, setSlippagePips] = useState(5);
+
+  const runTrend = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const res = await postTrendBacktest({
+        days: 183,
+        spreadPips,
+        slippagePips,
+        timeframes: ['M5', 'M15', 'M30', 'H1', 'H4', 'D1'],
+      });
+      setRows(res.results ?? []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Trend backtest unavailable');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="border-t border-line p-3 sm:p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-fg">
+            Trend Labels 6-Month Backtest (Trail Flip)
+          </h3>
+          <p className="text-[11px] text-muted">
+            Replays 183 days of real spot-gold candles per timeframe incl. spread &amp; slippage.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void runTrend()}
+          disabled={busy}
+          className="rounded-lg border border-bull/40 bg-bull/15 px-3 py-1.5 text-xs font-semibold text-bull hover:bg-bull/25 disabled:opacity-50"
+        >
+          {busy ? 'Running 6m…' : 'Run 6m Trend Backtest'}
+        </button>
+      </div>
+      <div className="mt-2 grid grid-cols-2 gap-2">
+        <label className="text-[10px] uppercase tracking-wider text-muted">
+          Spread (pips)
+          <input type="number" min={0} max={200} step={1} value={spreadPips} onChange={(e) => setSpreadPips(Number(e.target.value))}
+            className="mt-1 w-full rounded-md border border-line bg-elevated px-2 py-1 font-mono text-xs text-fg outline-none focus:border-gold/60" />
+        </label>
+        <label className="text-[10px] uppercase tracking-wider text-muted">
+          Slippage (pips)
+          <input type="number" min={0} max={100} step={1} value={slippagePips} onChange={(e) => setSlippagePips(Number(e.target.value))}
+            className="mt-1 w-full rounded-md border border-line bg-elevated px-2 py-1 font-mono text-xs text-fg outline-none focus:border-gold/60" />
+        </label>
+      </div>
+      {error && <p className="mt-2 text-[11px] text-bear">{error}</p>}
+      {rows.length > 0 && (
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full text-left font-mono text-[11px]">
+            <thead className="border-b border-line text-[10px] uppercase text-muted">
+              <tr>
+                <th className="py-1.5 pr-2">TF</th>
+                <th className="py-1.5 pr-2">Days / Bars</th>
+                <th className="py-1.5 pr-2 text-right">Trades</th>
+                <th className="py-1.5 pr-2 text-right">Win Rate</th>
+                <th className="py-1.5 pr-2 text-right">Profit (p / $)</th>
+                <th className="py-1.5 text-right">Max DD</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line/60">
+              {rows.map((r) => (
+                <tr key={r.timeframe}>
+                  <td className="py-1.5 pr-2 font-bold text-fg">{r.timeframe}</td>
+                  <td className="py-1.5 pr-2 text-muted">{r.daysCovered.toFixed(0)}d · {r.bars}</td>
+                  <td className="py-1.5 pr-2 text-right text-fg">{r.trades}</td>
+                  <td className="py-1.5 pr-2 text-right text-fg">{r.winRate.toFixed(1)}%</td>
+                  <td className={`py-1.5 pr-2 text-right font-semibold ${r.profitPips >= 0 ? 'text-bull' : 'text-bear'}`}>
+                    {formatPips(r.profitPips)}p (${r.profitUsd.toFixed(0)})
+                  </td>
+                  <td className="py-1.5 text-right text-bear">{r.maxDrawdownPips.toFixed(0)}p</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
   );
 }
 

@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -126,6 +127,45 @@ func (s *server) recommendation(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"recommendations": s.deps.Engine.Recommendations()})
 }
 
+var mlEnsembleRe = regexp.MustCompile(`(?i)buy\s+([0-9]+(?:\.[0-9]+)?)\s*/\s*sell\s+([0-9]+(?:\.[0-9]+)?)\s*/\s*noTrade\s+([0-9]+(?:\.[0-9]+)?)`)
+
+func mlFromBreakdown(breakdown []models.ConceptScore, fallbackConf, confluence float64) (buy, sell, hold float64) {
+	for _, item := range breakdown {
+		if item.Concept == "ml.ensemble" {
+			if m := mlEnsembleRe.FindStringSubmatch(item.Reason); len(m) == 4 {
+				b, err1 := strconv.ParseFloat(m[1], 64)
+				s, err2 := strconv.ParseFloat(m[2], 64)
+				h, err3 := strconv.ParseFloat(m[3], 64)
+				if err1 == nil && err2 == nil && err3 == nil {
+					return b, s, h
+				}
+			}
+		}
+	}
+	if confluence > 0 {
+		return fallbackConf, 0, math.Max(0, 100-fallbackConf)
+	}
+	if confluence < 0 {
+		return 0, fallbackConf, math.Max(0, 100-fallbackConf)
+	}
+	half := fallbackConf / 2
+	return half, half, math.Max(0, 100-fallbackConf)
+}
+
+func (s *server) attachScanStatus(rec engine.Recommendation, tf string) engine.Recommendation {
+	if s.deps.Engine == nil {
+		return rec
+	}
+	st := s.deps.Engine.TimeframeScanStatus(tf)
+	if st.LastScanTime > 0 {
+		rec.LastScanTime = st.LastScanTime
+	}
+	rec.LatestCandleTime = st.LatestCandleTime
+	rec.ScanLagCandles = st.LagCandles
+	rec.ScanStale = st.Stale
+	return rec
+}
+
 func (s *server) fallbackRecommendation(c *gin.Context, tf string) (engine.Recommendation, bool) {
 	ctx, cancel := s.dbContext(c)
 	defer cancel()
@@ -153,7 +193,7 @@ func (s *server) fallbackRecommendation(c *gin.Context, tf string) (engine.Recom
 	}
 	if bestSig != nil && (bestNT == nil || bestSig.Time >= bestNT.Time) {
 		mlConf := bestSig.ML.Confidence()
-		return engine.Recommendation{
+		return s.attachScanStatus(engine.Recommendation{
 			Symbol:          bestSig.Symbol,
 			Timeframe:       tf,
 			Action:          bestSig.Direction,
@@ -167,22 +207,17 @@ func (s *server) fallbackRecommendation(c *gin.Context, tf string) (engine.Recom
 			Sell:            bestSig.ML.Sell,
 			Hold:            bestSig.ML.NoTrade,
 			Reason:          strings.Join(bestSig.Reasons, "; "),
+			LastScanTime:    bestSig.Time,
 			UpdatedAt:       time.Unix(bestSig.Time, 0).UTC(),
-		}, true
+		}, tf), true
 	}
 	if bestNT != nil {
 		reason := ""
 		if len(bestNT.Reasons) > 0 {
 			reason = bestNT.Reasons[0]
 		}
-		buy, sell := 0.0, 0.0
-		if bestNT.Confluence > 0 {
-			buy = bestNT.MLConfidence
-		} else if bestNT.Confluence < 0 {
-			sell = bestNT.MLConfidence
-		}
-		hold := math.Max(0, 100-buy-sell)
-		return engine.Recommendation{
+		buy, sell, hold := mlFromBreakdown(bestNT.Breakdown, bestNT.MLConfidence, bestNT.Confluence)
+		return s.attachScanStatus(engine.Recommendation{
 			Symbol:          bestNT.Symbol,
 			Timeframe:       tf,
 			Action:          "HOLD",
@@ -196,8 +231,9 @@ func (s *server) fallbackRecommendation(c *gin.Context, tf string) (engine.Recom
 			Sell:            sell,
 			Hold:            hold,
 			Reason:          reason,
+			LastScanTime:    bestNT.Time,
 			UpdatedAt:       time.Unix(bestNT.Time, 0).UTC(),
-		}, true
+		}, tf), true
 	}
 	return engine.Recommendation{}, false
 }
@@ -338,9 +374,7 @@ func (s *server) hash(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"hash": hash})
 }
 
-// POST /api/v1/backtest — thin proxy to the Python AI service so the browser
-// only ever talks to the Go origin.
-func (s *server) backtest(c *gin.Context) {
+func (s *server) proxyAIPost(c *gin.Context, path string) {
 	var req map[string]any
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
@@ -354,7 +388,7 @@ func (s *server) backtest(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 120*time.Second)
 	defer cancel()
 	upstream, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		s.deps.Config.ServerURL()+"/backtest", bytes.NewReader(body))
+		s.deps.Config.ServerURL()+path, bytes.NewReader(body))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "backtest request failed"})
 		return
@@ -372,6 +406,17 @@ func (s *server) backtest(c *gin.Context) {
 		return
 	}
 	c.Data(resp.StatusCode, "application/json", data)
+}
+
+// POST /api/v1/backtest — thin proxy to the Python AI service so the browser
+// only ever talks to the Go origin.
+func (s *server) backtest(c *gin.Context) {
+	s.proxyAIPost(c, "/backtest")
+}
+
+// POST /api/v1/backtest-trend — runs 6-month Trend label backtest per timeframe.
+func (s *server) backtestTrend(c *gin.Context) {
+	s.proxyAIPost(c, "/backtest-trend")
 }
 
 // POST /api/v1/push-subscribe — stores a browser Web Push subscription.

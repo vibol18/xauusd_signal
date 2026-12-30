@@ -17,6 +17,7 @@ from app.core import metrics as app_metrics
 from app.models.schemas import (
     AnalyzeRequest, AnalyzeResponse, BacktestRequest, BacktestResponse, HealthResponse,
     MLResult, ModelInfo, ModelsResponse, NoTrade, TrainRequest, TrainResponse,
+    TrendBacktestRequest, TrendBacktestResponse,
 )
 
 logger = logging.getLogger(__name__)
@@ -67,6 +68,13 @@ def analyze(payload: AnalyzeRequest, request: Request) -> AnalyzeResponse:
 async def backtest(payload: BacktestRequest, request: Request) -> BacktestResponse:
     app_metrics.BACKTESTS.inc()
     return await request.app.state.backtester.run(payload)
+
+
+@router.post("/backtest-trend", response_model=TrendBacktestResponse)
+async def backtest_trend(payload: TrendBacktestRequest | None = Body(default=None)) -> TrendBacktestResponse:
+    from app.services.trend_backtester import run_trend_backtest
+
+    return await run_trend_backtest(payload or TrendBacktestRequest())
 
 
 @router.post("/train", response_model=TrainResponse)

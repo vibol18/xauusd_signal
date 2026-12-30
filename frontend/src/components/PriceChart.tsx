@@ -19,6 +19,7 @@ import { STATUS_LABEL, STATUS_TONE, TIMEFRAME_SECONDS, TIMEFRAMES, type Candle, 
 import { formatDateTime, formatPrice, formatTime } from '@/lib/format';
 import { computeEma, type GoldChartSignal, type GoldRejectedMarker } from '@/lib/goldSignals';
 import { useGoldSignals } from '@/hooks/useGoldSignals';
+import { useSound } from '@/hooks/useSound';
 import { selectActiveCandles, useStore, type OverlayKey } from '@/store/useStore';
 import { useDrawingsStore } from '@/store/useDrawingsStore';
 import { DrawingLayer } from '@/components/chart/DrawingLayer';
@@ -65,7 +66,7 @@ interface OverlayOption {
 const OVERLAY_OPTIONS: OverlayOption[] = [
   { key: 'emas', label: 'EMA', icon: Activity },
   { key: 'srZones', label: 'S/R', icon: Layers3 },
-  { key: 'orderBlocks', label: 'OB', icon: CandlestickChart },
+  { key: 'orderBlocks', label: 'Order Blocks', icon: CandlestickChart },
   { key: 'fvgs', label: 'FVG', icon: Layers3 },
   { key: 'fibonacci', label: 'Fib', icon: TrendingUp },
   { key: 'supertrend', label: 'Trail', icon: Activity },
@@ -153,11 +154,35 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
   const activeTimeframe = useStore((state) => state.activeTimeframe);
   const setActiveTimeframe = useStore((state) => state.setActiveTimeframe);
   const toggleOverlay = useStore((state) => state.toggleOverlay);
+  const pushToast = useStore((state) => state.pushToast);
   const selectedSignalId = useStore((state) => state.selectedSignalId);
+  const { playSignalBeep } = useSound();
 
   const goldSignals = useGoldSignals(chartCandles, activeTimeframe, signals, noTrades, selectedSignalId);
   const activeSignal = goldSignals.latestSignal;
+  const latestTrend = goldSignals.trendSignals[goldSignals.trendSignals.length - 1] ?? null;
   const latestTrail = goldSignals.trailBands.latest;
+  const trendBaselineRef = useRef<Partial<Record<Timeframe, number>>>({});
+
+  // Sound + toast alert ONLY when a live closed candle creates a brand-new BUY/SELL trend flip
+  useEffect(() => {
+    if (chartCandles.length < 12) return;
+    const prevKnown = trendBaselineRef.current[activeTimeframe];
+    const newestTime = latestTrend?.time ?? 0;
+    if (prevKnown === undefined) {
+      trendBaselineRef.current[activeTimeframe] = newestTime;
+      return;
+    }
+    if (latestTrend && latestTrend.time > prevKnown) {
+      trendBaselineRef.current[activeTimeframe] = latestTrend.time;
+      playSignalBeep(latestTrend.direction);
+      pushToast({
+        title: `Trend ${latestTrend.direction} · ${latestTrend.timeframe}`,
+        body: `Closed ${formatDateTime(latestTrend.time)} | Entry ${formatPrice(latestTrend.close)} | SL ${formatPrice(latestTrend.trailPrice)}`,
+        tone: latestTrend.direction === 'BUY' ? 'bull' : 'bear',
+      });
+    }
+  }, [activeTimeframe, chartCandles.length, latestTrend, playSignalBeep, pushToast]);
 
   useEffect(() => {
     setSelectedRejected(null);
@@ -823,6 +848,44 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
               )}
             </>
           )}
+
+          {/* Separate Latest Trend Label (Trail Stop Flip) section */}
+          <div className="mt-3 border-t border-line pt-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-muted">
+                Trend Label
+              </span>
+              {latestTrend ? (
+                <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-extrabold ${
+                  latestTrend.direction === 'BUY'
+                    ? 'border-bull/45 bg-bull/15 text-[#22c55e]'
+                    : 'border-bear/45 bg-bear/15 text-[#ef4444]'
+                }`}>
+                  Trend: {latestTrend.direction}
+                </span>
+              ) : (
+                <span className="font-mono text-[10px] text-muted">None</span>
+              )}
+            </div>
+            {latestTrend ? (
+              <dl className="mt-2 space-y-1 font-mono text-[11px]">
+                <div className="flex justify-between">
+                  <dt className="text-muted">Time:</dt>
+                  <dd className="text-fg">{formatDateTime(latestTrend.time)}</dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-muted">Entry:</dt>
+                  <dd className="font-semibold text-[#0EA5E9]">{formatPrice(latestTrend.close)}</dd>
+                </div>
+                <div className="flex justify-between">
+                  <dt className="text-muted">Stop loss:</dt>
+                  <dd className="font-semibold text-[#F23645]">{formatPrice(latestTrend.trailPrice)}</dd>
+                </div>
+              </dl>
+            ) : (
+              <p className="mt-1.5 text-[10px] text-muted">No closed Trail flip in view.</p>
+            )}
+          </div>
         </aside>
       </div>
 

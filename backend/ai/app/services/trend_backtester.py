@@ -1,0 +1,326 @@
+"""Real-data stepped ATR Trail trend-flip backtester across all timeframes."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import logging
+import time
+from typing import Any
+
+import httpx
+
+from app.models.schemas import TrendBacktestRequest, TrendBacktestResponse
+
+logger = logging.getLogger(__name__)
+
+PIP_SIZE = 0.01  # XAUUSD: 1.00 = 100 pips; 1.00 lot (100 oz) => $1.00 per pip
+BITFINEX_URL = "https://api-pub.bitfinex.com/v2/candles/trade:{tf}:tXAUT:USD/hist"
+
+TF_MINUTES: dict[str, int] = {
+    "M1": 1,
+    "M5": 5,
+    "M15": 15,
+    "M30": 30,
+    "H1": 60,
+    "H4": 240,
+    "D1": 1440,
+}
+
+BITFINEX_TF: dict[str, str] = {
+    "M1": "1m",
+    "M5": "5m",
+    "M15": "15m",
+    "M30": "30m",
+    "H1": "1h",
+    "H4": "1h",  # fetched as 1h and aggregated into clean 4h UTC buckets
+    "D1": "1D",
+}
+
+
+def compute_trail_flips(
+    candles: list[dict[str, Any]],
+    period: int = 10,
+    multiplier: float = 3.0,
+) -> list[dict[str, Any]]:
+    """Mirror frontend computeSteppedAtrTrail strictly on closed candles."""
+    if len(candles) < period + 1:
+        return []
+
+    atr = 0.0
+    prev_close = float(candles[0]["close"])
+    final_upper = 0.0
+    final_lower = 0.0
+    trend = 1
+    flips: list[dict[str, Any]] = []
+
+    for i, c in enumerate(candles):
+        if c.get("closed") is False:
+            continue
+        high = float(c["high"])
+        low = float(c["low"])
+        close = float(c["close"])
+        tr = max(high - low, abs(high - prev_close), abs(low - prev_close))
+        atr = tr if i == 0 else (atr * (period - 1) + tr) / period
+        mid = (high + low) / 2.0
+        upper = mid + multiplier * atr
+        lower = mid - multiplier * atr
+
+        prev_trend = trend
+        if final_upper and close > final_upper:
+            trend = 1
+        elif final_lower and close < final_lower:
+            trend = -1
+        if trend == 1 and lower < final_lower:
+            lower = final_lower
+        if trend == -1 and upper > final_upper:
+            upper = final_upper
+        final_upper = upper
+        final_lower = lower
+        stop = lower if trend == 1 else upper
+
+        if i >= period and trend != prev_trend:
+            flips.append({
+                "index": i,
+                "time": int(c["time"]),
+                "direction": "BUY" if trend == 1 else "SELL",
+                "entry": close,
+                "sl": stop,
+            })
+        prev_close = close
+
+    return flips
+
+
+def simulate_trend_candles(
+    candles: list[dict[str, Any]],
+    timeframe: str,
+    spread_pips: float = 25.0,
+    slippage_pips: float = 5.0,
+    period: int = 10,
+    multiplier: float = 3.0,
+    initial_balance: float = 10_000.0,
+    source: str = "real-market",
+) -> dict[str, Any]:
+    """Simulate flip-to-flip Trail trend trades with spread & slippage on closed candles."""
+    flips = compute_trail_flips(candles, period=period, multiplier=multiplier)
+    cost_pips = max(0.0, float(spread_pips) + float(slippage_pips))
+
+    def _empty_dir() -> dict[str, float]:
+        return {
+            "trades": 0.0,
+            "wins": 0.0,
+            "losses": 0.0,
+            "winRate": 0.0,
+            "profitPips": 0.0,
+            "profitUsd": 0.0,
+            "profitFactor": 0.0,
+            "maxDrawdownPips": 0.0,
+        }
+
+    dir_acc: dict[str, dict[str, float]] = {
+        "BUY": {"grossProfit": 0.0, "grossLoss": 0.0, "eq": 0.0, "peak": 0.0, **_empty_dir()},
+        "SELL": {"grossProfit": 0.0, "grossLoss": 0.0, "eq": 0.0, "peak": 0.0, **_empty_dir()},
+    }
+
+    equity_pips = 0.0
+    peak_pips = 0.0
+    max_dd_pips = 0.0
+    gross_profit = 0.0
+    gross_loss = 0.0
+    wins = 0
+    losses = 0
+    total_trades = 0
+
+    closed_candles = [c for c in candles if c.get("closed") is not False]
+    if len(flips) >= 2:
+        for k in range(len(flips)):
+            cur = flips[k]
+            nxt = flips[k + 1] if k + 1 < len(flips) else None
+            if nxt is None:
+                continue  # only score completed closed-candle flip-to-flip trades
+            sign = 1 if cur["direction"] == "BUY" else -1
+            raw_pips = (nxt["entry"] - cur["entry"]) / PIP_SIZE * sign
+            net_pips = raw_pips - cost_pips
+
+            total_trades += 1
+            equity_pips += net_pips
+            if equity_pips > peak_pips:
+                peak_pips = equity_pips
+            dd = peak_pips - equity_pips
+            if dd > max_dd_pips:
+                max_dd_pips = dd
+
+            d = dir_acc[cur["direction"]]
+            d["trades"] += 1
+            d["profitPips"] += net_pips
+            d["eq"] += net_pips
+            if d["eq"] > d["peak"]:
+                d["peak"] = d["eq"]
+            d_dd = d["peak"] - d["eq"]
+            if d_dd > d["maxDrawdownPips"]:
+                d["maxDrawdownPips"] = d_dd
+
+            if net_pips > 0:
+                wins += 1
+                gross_profit += net_pips
+                d["wins"] += 1
+                d["grossProfit"] += net_pips
+            else:
+                losses += 1
+                gross_loss += abs(net_pips)
+                d["losses"] += 1
+                d["grossLoss"] += abs(net_pips)
+
+    start_time = int(closed_candles[0]["time"]) if closed_candles else 0
+    end_time = int(closed_candles[-1]["time"]) if closed_candles else 0
+    days_covered = round(max(0.0, (end_time - start_time) / 86400.0), 1) if start_time and end_time else 0.0
+    win_rate = round((wins / total_trades) * 100.0, 2) if total_trades > 0 else 0.0
+    pf = round(gross_profit / gross_loss, 3) if gross_loss > 0 else (99.0 if gross_profit > 0 else 0.0)
+    # 1 standard XAUUSD lot (100 oz) => 1 pip ($0.01) = $1.00 USD
+    profit_usd = round(equity_pips * 1.0, 2)
+    max_dd_pct = round(min(100.0, (max_dd_pips * 1.0 / max(1.0, initial_balance)) * 100.0), 2)
+
+    by_direction: dict[str, dict[str, float]] = {}
+    for side in ("BUY", "SELL"):
+        d = dir_acc[side]
+        tr = int(d["trades"])
+        gp, gl = d["grossProfit"], d["grossLoss"]
+        by_direction[side] = {
+            "trades": float(tr),
+            "wins": float(int(d["wins"])),
+            "losses": float(int(d["losses"])),
+            "winRate": round((d["wins"] / tr) * 100.0, 2) if tr > 0 else 0.0,
+            "profitPips": round(d["profitPips"], 2),
+            "profitUsd": round(d["profitPips"] * 1.0, 2),
+            "profitFactor": round(gp / gl, 3) if gl > 0 else (99.0 if gp > 0 else 0.0),
+            "maxDrawdownPips": round(d["maxDrawdownPips"], 2),
+        }
+
+    return {
+        "timeframe": timeframe,
+        "source": source,
+        "bars": len(closed_candles),
+        "daysCovered": days_covered,
+        "startTime": start_time,
+        "endTime": end_time,
+        "startUtc": datetime.fromtimestamp(start_time, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if start_time else "",
+        "endUtc": datetime.fromtimestamp(end_time, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if end_time else "",
+        "spreadPips": float(spread_pips),
+        "slippagePips": float(slippage_pips),
+        "trades": total_trades,
+        "wins": wins,
+        "losses": losses,
+        "winRate": win_rate,
+        "profitPips": round(equity_pips, 2),
+        "profitUsd": profit_usd,
+        "profitFactor": pf,
+        "maxDrawdownPips": round(max_dd_pips, 2),
+        "maxDrawdownPct": max_dd_pct,
+        "byDirection": by_direction,
+    }
+
+
+def _aggregate_h4(h1_candles: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    buckets: dict[int, dict[str, Any]] = {}
+    for c in h1_candles:
+        t = int(c["time"])
+        b = (t // 14400) * 14400
+        existing = buckets.get(b)
+        if existing is None:
+            buckets[b] = {
+                "time": b,
+                "open": c["open"],
+                "high": c["high"],
+                "low": c["low"],
+                "close": c["close"],
+                "volume": c["volume"],
+                "closed": True,
+            }
+        else:
+            existing["high"] = max(existing["high"], c["high"])
+            existing["low"] = min(existing["low"], c["low"])
+            existing["close"] = c["close"]
+            existing["volume"] += c["volume"]
+    return [buckets[k] for k in sorted(buckets)]
+
+
+def fetch_real_candles_bitfinex(
+    timeframe: str,
+    days: int = 183,
+    max_pages: int = 18,
+) -> list[dict[str, Any]]:
+    """Fetch real spot-gold (XAUT/USD) OHLCV candles from Bitfinex public API."""
+    tf = timeframe.upper()
+    bfx_tf = BITFINEX_TF.get(tf)
+    if not bfx_tf:
+        return []
+    now_ms = int(time.time() * 1000)
+    cursor_ms = max(0, now_ms - max(30, int(days)) * 86400 * 1000)
+    step_ms = (60 if tf == "H4" else TF_MINUTES[tf]) * 60 * 1000
+    rows_by_ts: dict[int, dict[str, Any]] = {}
+
+    with httpx.Client(timeout=15.0) as client:
+        for _ in range(max_pages):
+            if cursor_ms >= now_ms - step_ms:
+                break
+            url = BITFINEX_URL.format(tf=bfx_tf)
+            resp = client.get(
+                url,
+                params={"start": cursor_ms, "end": now_ms, "sort": 1, "limit": 10000},
+            )
+            if resp.status_code != 200:
+                logger.warning("bitfinex fetch HTTP %s for %s", resp.status_code, tf)
+                break
+            batch = resp.json()
+            if not isinstance(batch, list) or not batch:
+                break
+            last_ms = cursor_ms
+            for entry in batch:
+                if not isinstance(entry, list) or len(entry) < 6:
+                    continue
+                ts_ms = int(entry[0])
+                last_ms = max(last_ms, ts_ms)
+                rows_by_ts[ts_ms // 1000] = {
+                    "time": ts_ms // 1000,
+                    "open": float(entry[1]),
+                    "close": float(entry[2]),
+                    "high": float(entry[3]),
+                    "low": float(entry[4]),
+                    "volume": float(entry[5]),
+                    "closed": True,
+                }
+            if len(batch) < 9500 or last_ms <= cursor_ms:
+                break
+            cursor_ms = last_ms + step_ms
+
+    out = [rows_by_ts[k] for k in sorted(rows_by_ts)]
+    if tf == "H4":
+        return _aggregate_h4(out)
+    return out
+
+
+async def run_trend_backtest(request: TrendBacktestRequest) -> TrendBacktestResponse:
+    timeframes = [tf.upper() for tf in (request.timeframes or ["M5", "M15", "M30", "H1", "H4", "D1"])]
+    days = max(180, int(request.days))
+    results: list[dict[str, Any]] = []
+    for tf in timeframes:
+        if tf not in TF_MINUTES:
+            continue
+        candles = fetch_real_candles_bitfinex(tf, days=days)
+        res = simulate_trend_candles(
+            candles=candles,
+            timeframe=tf,
+            spread_pips=request.spread_pips,
+            slippage_pips=request.slippage_pips,
+            initial_balance=request.initial_balance,
+            source="bitfinex:XAUTUSD",
+        )
+        results.append(res)
+    return TrendBacktestResponse(
+        days=days,
+        spread_pips=request.spread_pips,
+        slippage_pips=request.slippage_pips,
+        results=results,
+    )
+
+
+__all__ = ["compute_trail_flips", "fetch_real_candles_bitfinex", "run_trend_backtest", "simulate_trend_candles"]
