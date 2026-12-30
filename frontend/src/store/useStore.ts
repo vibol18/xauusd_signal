@@ -25,7 +25,7 @@ import { timeframeOf } from '@/lib/normalize';
 
 export const PREFS_KEY = 'xau_prefs';
 export const THEME_KEY = 'xau_theme';
-export type OverlayKey = 'srZones' | 'orderBlocks' | 'fvgs' | 'emas' | 'fibonacci' | 'supertrend' | 'rejectedSetups';
+export type OverlayKey = 'srZones' | 'orderBlocks' | 'fvgs' | 'emas' | 'fibonacci' | 'supertrend' | 'trendSignals' | 'rejectedSetups';
 export type Theme = 'dark' | 'light';
 
 export interface Toast {
@@ -210,7 +210,7 @@ export const useStore = create<AppState>((set, get) => ({
   },
   prefs: loadPrefs(),
   alertPreferences: loadPrefs(),
-  overlays: { srZones: true, orderBlocks: true, fvgs: true, emas: true, fibonacci: false, supertrend: true, rejectedSetups: true },
+  overlays: { srZones: true, orderBlocks: true, fvgs: true, emas: true, fibonacci: false, supertrend: true, trendSignals: true, rejectedSetups: true },
   selectedSignalId: null,
   wsStatus: 'connecting',
   wsLastMessageAt: 0,

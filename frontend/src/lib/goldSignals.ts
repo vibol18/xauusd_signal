@@ -50,10 +50,22 @@ export interface GoldRejectedMarker {
   breakdown: ConceptScore[];
 }
 
+export interface TrailFlipSignal {
+  id: string;
+  timeframe: Timeframe;
+  time: number;
+  candleHigh: number;
+  candleLow: number;
+  close: number;
+  trailPrice: number;
+  direction: Direction;
+}
+
 export interface GoldSignalsResult {
   trendMa: LineData[];
   trailBands: TrailBands;
   signals: GoldChartSignal[];
+  trendSignals: TrailFlipSignal[];
   rejectedMarkers: GoldRejectedMarker[];
   latestSignal: GoldChartSignal | null;
 }
@@ -74,10 +86,13 @@ export function computeSteppedAtrTrail(
   candles: Candle[],
   period = 10,
   multiplier = 3.0,
-): { bands: TrailBands } {
+  timeframe: Timeframe = 'M15',
+): { bands: TrailBands; flips: TrailFlipSignal[] } {
   if (candles.length < period + 1) {
-    return { bands: { bull: [], bear: [], latest: null } };
+    return { bands: { bull: [], bear: [], latest: null }, flips: [] };
   }
+  const hasUnclosedTail = candles[candles.length - 1]?.closed === false;
+  const closedBoundaryIndex = hasUnclosedTail ? candles.length - 2 : candles.length - 1;
   let atr = 0;
   let prevClose = candles[0].close;
   let finalUpper = 0;
@@ -85,6 +100,7 @@ export function computeSteppedAtrTrail(
   let trend: 1 | -1 = 1;
   const bull: TrailPoint[] = [];
   const bear: TrailPoint[] = [];
+  const flips: TrailFlipSignal[] = [];
   let latest: TrailStopState | null = null;
 
   for (let i = 0; i < candles.length; i++) {
@@ -98,6 +114,7 @@ export function computeSteppedAtrTrail(
     const mid = (c.high + c.low) / 2;
     let upper = mid + multiplier * atr;
     let lower = mid - multiplier * atr;
+    const prevTrend: 1 | -1 = trend;
     if (finalUpper && c.close > finalUpper) trend = 1;
     else if (finalLower && c.close < finalLower) trend = -1;
     if (trend === 1 && lower < finalLower) lower = finalLower;
@@ -114,11 +131,27 @@ export function computeSteppedAtrTrail(
       bull.push({ time: t });
       bear.push({ time: t, value: upper });
     }
+
+    const isClosedCandle = i <= closedBoundaryIndex && c.closed !== false;
+    if (isClosedCandle && i >= period && trend !== prevTrend) {
+      const direction: Direction = trend === 1 ? 'BUY' : 'SELL';
+      flips.push({
+        id: `trail-${timeframe}-${c.time}-${direction}`,
+        timeframe,
+        time: c.time,
+        candleHigh: c.high,
+        candleLow: c.low,
+        close: c.close,
+        trailPrice: stop,
+        direction,
+      });
+    }
+
     latest = { price: stop, trend };
     prevClose = c.close;
   }
 
-  return { bands: { bull, bear, latest } };
+  return { bands: { bull, bear, latest }, flips };
 }
 
 function toChartSignal(s: Signal, candle?: Candle): GoldChartSignal {
@@ -256,7 +289,7 @@ export function calculateSignals(
   selectedSignalId: string | null = null,
 ): GoldSignalsResult {
   const trendMa = computeEma(candles, 21);
-  const { bands: trailBands } = computeSteppedAtrTrail(candles, 10, 3.0);
+  const { bands: trailBands, flips: trendSignals } = computeSteppedAtrTrail(candles, 10, 3.0, timeframe);
   const chartSignals = buildTradeMarkers(candles, timeframe, backendSignals);
   const rejectedMarkers = buildRejectedMarkers(candles, timeframe, noTrades);
 
@@ -274,6 +307,7 @@ export function calculateSignals(
     trendMa,
     trailBands,
     signals: chartSignals,
+    trendSignals,
     rejectedMarkers,
     latestSignal,
   };

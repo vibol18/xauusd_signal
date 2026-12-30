@@ -646,7 +646,9 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
               container={containerRef}
               candles={chartCandles}
               signals={goldSignals.signals}
+              trendSignals={goldSignals.trendSignals}
               rejectedMarkers={goldSignals.rejectedMarkers}
+              showTrendSignals={overlays.trendSignals}
               showRejected={overlays.rejectedSetups}
               onSelectSignal={onSelectSignal}
               onSelectRejected={setSelectedRejected}
@@ -847,6 +849,16 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
         </button>
         <button
           type="button"
+          onClick={() => toggleOverlay('trendSignals')}
+          aria-pressed={overlays.trendSignals}
+          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
+            overlays.trendSignals ? 'border-bull/50 bg-bull/15 text-bull' : 'border-line bg-elevated/60 text-muted hover:text-fg'
+          }`}
+        >
+          <TrendingUp size={12} /> Trend Signals ({goldSignals.trendSignals.length})
+        </button>
+        <button
+          type="button"
           onClick={() => toggleOverlay('rejectedSetups')}
           aria-pressed={overlays.rejectedSetups}
           className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
@@ -871,7 +883,7 @@ export const PriceChart = memo(function PriceChart({ onSelectSignal }: { onSelec
           </button>
         ))}
         <span className="ml-auto hidden font-mono text-[10px] text-muted sm:block">
-          {chartCandles.length} bars · {goldSignals.signals.length} signals · UTC · click a marker to inspect
+          {chartCandles.length} bars · {goldSignals.trendSignals.length} trend · {goldSignals.signals.length} strong · UTC
         </span>
       </footer>
 
