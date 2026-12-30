@@ -159,6 +159,7 @@ function TrendBacktestPanel() {
         spreadPips,
         slippagePips,
         timeframes: ['M5', 'M15', 'M30', 'H1', 'H4', 'D1'],
+        persist: true,
       });
       setRows(res.results ?? []);
     } catch (err) {
@@ -240,19 +241,29 @@ export function StatsDashboard() {
   const setStats = useStore((state) => state.setStats);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [filterMode, setFilterMode] = useState<'live' | 'backtest' | 'all'>('all');
+  const [filterLevel, setFilterLevel] = useState<string>('ALL');
+  const [filterTf, setFilterTf] = useState<string>('ALL');
+  const [costPips, setCostPips] = useState<number>(35);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setError('');
     try {
-      setStats(await getStats(signal));
+      setStats(await getStats({
+        signal,
+        mode: filterMode,
+        level: filterLevel === 'ALL' ? undefined : filterLevel,
+        timeframe: filterTf === 'ALL' ? undefined : filterTf,
+        costPips,
+      }));
     } catch (err) {
       if (signal?.aborted) return;
       setError(err instanceof Error ? err.message : 'Unable to load performance statistics.');
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
-  }, [setStats]);
+  }, [setStats, filterMode, filterLevel, filterTf, costPips]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -277,15 +288,39 @@ export function StatsDashboard() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg font-semibold text-fg">Performance</h1>
-          <p className="text-xs text-muted">Signal outcomes, risk and concept-level edge.</p>
+          <p className="text-xs text-muted">Signal outcomes, risk and concept-level edge (1 pip = $0.01 XAUUSD).</p>
         </div>
-        <button type="button" onClick={() => void load()} disabled={loading}
-          className="inline-flex items-center gap-2 rounded-lg border border-line bg-elevated px-3 py-2 text-xs font-semibold text-fg transition-colors hover:border-gold/40 disabled:opacity-50">
-          <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> Refresh
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <select value={filterLevel} onChange={(e) => setFilterLevel(e.target.value)} aria-label="Filter metrics by type"
+            className="rounded-md border border-line bg-elevated px-2 py-1.5 font-mono text-[11px] text-fg">
+            <option value="ALL">TREND &amp; STRONG</option>
+            <option value="TREND">TREND only</option>
+            <option value="STRONG">STRONG only</option>
+          </select>
+          <select value={filterMode} onChange={(e) => setFilterMode(e.target.value as 'live' | 'backtest' | 'all')} aria-label="Filter metrics by source"
+            className="rounded-md border border-line bg-elevated px-2 py-1.5 font-mono text-[11px] text-fg">
+            <option value="all">Live + Backtest</option>
+            <option value="live">Live only</option>
+            <option value="backtest">Backtest only</option>
+          </select>
+          <select value={filterTf} onChange={(e) => setFilterTf(e.target.value)} aria-label="Filter metrics by timeframe"
+            className="rounded-md border border-line bg-elevated px-2 py-1.5 font-mono text-[11px] text-fg">
+            <option value="ALL">All TFs</option>
+            {TIMEFRAMES.map((tf) => <option key={tf} value={tf}>{tf}</option>)}
+          </select>
+          <label className="inline-flex items-center gap-1 rounded-md border border-line bg-elevated px-2 py-1 font-mono text-[11px] text-muted">
+            Cost (p)
+            <input type="number" min={0} max={200} step={1} value={costPips} onChange={(e) => setCostPips(Number(e.target.value))}
+              className="w-12 bg-transparent font-mono text-fg outline-none" aria-label="Broker spread and slippage pips" />
+          </label>
+          <button type="button" onClick={() => void load()} disabled={loading}
+            className="inline-flex items-center gap-2 rounded-lg border border-line bg-elevated px-3 py-1.5 text-xs font-semibold text-fg transition-colors hover:border-gold/40 disabled:opacity-50">
+            <RefreshCw size={13} className={loading ? 'animate-spin' : ''} /> Refresh
+          </button>
+        </div>
       </div>
       {error && <p className="text-xs text-bear">{error}</p>}
 

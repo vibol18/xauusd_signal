@@ -1,8 +1,8 @@
 import { Ban, ChevronDown, ShieldAlert } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { TIMEFRAME_SECONDS, type ConceptScore, type NoTrade } from '@/types';
+import { TIMEFRAME_SECONDS, type ConceptScore, type NoTrade, type RuleRejectionCount } from '@/types';
 import { formatDateTime, formatTime } from '@/lib/format';
-import { getRecommendation } from '@/lib/api';
+import { getRecommendation, getRejectionsSummary } from '@/lib/api';
 import type { Recommendation } from '@/types/recommendation';
 import { selectActiveCandles, useStore } from '@/store/useStore';
 
@@ -39,15 +39,23 @@ export function NoTradePanel() {
   const activeTimeframe = useStore((state) => state.activeTimeframe);
   const settings = useStore((state) => state.settings);
   const candles = useStore(selectActiveCandles);
+  const marketStatus = useStore((state) => state.marketStatus);
   const [expanded, setExpanded] = useState(false);
   const [rec, setRec] = useState<Recommendation | null>(null);
+  const [ruleCounts, setRuleCounts] = useState<RuleRejectionCount[]>([]);
 
   useEffect(() => {
     const controller = new AbortController();
     const load = async () => {
       try {
-        const next = await getRecommendation(activeTimeframe, controller.signal);
-        if (!controller.signal.aborted) setRec(next);
+        const [next, summary] = await Promise.all([
+          getRecommendation(activeTimeframe, controller.signal),
+          getRejectionsSummary(30, controller.signal).catch(() => ({ days: 30, rules: [] })),
+        ]);
+        if (!controller.signal.aborted) {
+          setRec(next);
+          if (summary.rules.length) setRuleCounts(summary.rules);
+        }
       } catch {
         if (!controller.signal.aborted) setRec(null);
       }
@@ -61,7 +69,7 @@ export function NoTradePanel() {
   }, [activeTimeframe]);
 
   const latest: NoTrade | undefined = noTrades.find((n) => n.timeframe === activeTimeframe) ?? noTrades[0];
-  const nowSec = Math.floor(Date.now() / 1000);
+  const nowSec = marketStatus?.updatedAt || Math.floor(Date.now() / 1000);
   const todaySignals = signals.filter((s) => s.time >= nowSec - 86400);
   const gatePassed = latest ? Math.abs(latest.confluence) >= settings.minConfluence && latest.mlConfidence >= settings.minMlConfidence : false;
 
@@ -234,6 +242,22 @@ export function NoTradePanel() {
                 </div>
               )}
             </>
+          )}
+
+          {ruleCounts.length > 0 && (
+            <div className="mt-4 border-t border-line pt-3">
+              <h3 className="text-[10px] font-bold uppercase tracking-widest text-muted">
+                Rejections by rule (last 30d)
+              </h3>
+              <div className="mt-2 space-y-1 font-mono text-[11px]">
+                {ruleCounts.slice(0, 6).map((item) => (
+                  <div key={item.rule} className="flex items-center justify-between gap-2 rounded border border-line bg-elevated/40 px-2 py-1">
+                    <span className="truncate text-fg">{item.rule}</span>
+                    <span className="shrink-0 font-bold text-warn">{item.count}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
           )}
 
           {noTrades.length > 1 && (

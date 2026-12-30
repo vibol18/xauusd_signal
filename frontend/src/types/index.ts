@@ -17,7 +17,7 @@ export const TIMEFRAME_SECONDS: Record<Timeframe, number> = {
 };
 
 export type Direction = 'BUY' | 'SELL';
-export type SignalLevel = 'STRONG' | 'MEDIUM' | 'EARLY';
+export type SignalLevel = 'STRONG' | 'MEDIUM' | 'EARLY' | 'TREND';
 export type SignalStatus = 'PENDING' | 'OPEN' | 'TP1' | 'TP2' | 'TP3' | 'SL' | 'CLOSED' | 'EXPIRED' | 'REJECTED';
 export type SessionName = 'ASIA' | 'LONDON' | 'NEW_YORK' | 'LONDON_NY_OVERLAP' | 'UNKNOWN';
 export type Impact = 'high' | 'medium' | 'low';
@@ -62,7 +62,7 @@ export interface Signal {
   rr: number;
   confidence: number;
   confluence: number;
-  signalLevel: string; // STRONG, MEDIUM, EARLY
+  signalLevel: string; // STRONG, MEDIUM, EARLY, TREND
   session: SessionName;
   reasons: string[];
   whyNot: string[];
@@ -70,6 +70,13 @@ export interface Signal {
   ml: MLResult;
   status: SignalStatus;
   outcomePips: number;
+  isBacktest?: boolean;
+  closedAt?: number;
+}
+
+export interface RuleRejectionCount {
+  rule: string;
+  count: number;
 }
 
 export interface NoTrade {
@@ -276,6 +283,7 @@ export interface TrendBacktestResponse {
   days: number;
   spreadPips: number;
   slippagePips: number;
+  persistedSignals?: number;
   results: TrendBacktestRow[];
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/xau-signals/go-backend/internal/auth"
 	"github.com/xau-signals/go-backend/internal/config"
+	"github.com/xau-signals/go-backend/internal/db"
 	"github.com/xau-signals/go-backend/internal/engine"
 	"github.com/xau-signals/go-backend/internal/models"
 )
@@ -74,14 +75,20 @@ func (s *server) signals(c *gin.Context) {
 	if status != "" {
 		switch status {
 		case models.StatusPending, models.StatusOpen, models.StatusTP1, models.StatusTP2, models.StatusTP3,
-			models.StatusClosed, models.StatusSL, models.StatusExpired:
+			models.StatusClosed, models.StatusSL, models.StatusExpired, models.StatusRejected:
 		default:
 			c.JSON(http.StatusBadRequest, gin.H{"error": "unsupported status"})
 			return
 		}
 	}
-	tf := strings.ToUpper(strings.TrimSpace(c.Query("timeframe")))
-	signals, err := s.deps.DB.ListSignalsFiltered(ctx, s.queryInt(c, "limit", 100, 500), status, tf)
+	signals, err := s.deps.DB.QuerySignals(ctx, db.SignalQuery{
+		Limit:     s.queryInt(c, "limit", 200, 5000),
+		Status:    status,
+		Timeframe: strings.ToUpper(strings.TrimSpace(c.Query("timeframe"))),
+		Direction: strings.ToUpper(strings.TrimSpace(c.Query("direction"))),
+		Level:     strings.ToUpper(strings.TrimSpace(c.Query("level"))),
+		Mode:      strings.ToLower(strings.TrimSpace(c.Query("mode"))),
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "signal lookup failed"})
 		return
@@ -242,12 +249,40 @@ func (s *server) fallbackRecommendation(c *gin.Context, tf string) (engine.Recom
 func (s *server) stats(c *gin.Context) {
 	ctx, cancel := s.dbContext(c)
 	defer cancel()
-	stats, err := s.deps.DB.GetStats(ctx)
+	mode := strings.ToLower(strings.TrimSpace(c.Query("mode")))
+	if mode == "" {
+		mode = "live"
+	}
+	var costPtr *float64
+	if rawCost := strings.TrimSpace(c.Query("costPips")); rawCost != "" {
+		if parsed, err := strconv.ParseFloat(rawCost, 64); err == nil && parsed >= 0 && parsed <= 500 {
+			costPtr = &parsed
+		}
+	}
+	stats, err := s.deps.DB.GetStatsFiltered(ctx, db.StatsFilter{
+		Level:     strings.ToUpper(strings.TrimSpace(c.Query("level"))),
+		Mode:      mode,
+		Timeframe: strings.ToUpper(strings.TrimSpace(c.Query("timeframe"))),
+		CostPips:  costPtr,
+	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "stats lookup failed"})
 		return
 	}
 	c.JSON(http.StatusOK, stats)
+}
+
+// GET /api/v1/rejections-summary?days=30
+func (s *server) rejectionsSummary(c *gin.Context) {
+	ctx, cancel := s.dbContext(c)
+	defer cancel()
+	days := s.queryInt(c, "days", 30, 365)
+	summary, err := s.deps.DB.GetRejectionSummary(ctx, days)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "rejection summary unavailable"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"days": days, "rules": summary})
 }
 
 // GET /api/v1/calendar

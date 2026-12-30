@@ -157,6 +157,8 @@ export function normalizeSignal(value: unknown): Signal | null {
     ml: normalizeML(value.ml),
     status: statusOf(value.status),
     outcomePips: num(value.outcomePips ?? value.outcome_pips),
+    isBacktest: Boolean(value.isBacktest ?? value.is_backtest),
+    closedAt: unixSeconds(value.closedAt ?? value.closed_at) || undefined,
   };
 }
 

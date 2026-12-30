@@ -19,5 +19,10 @@ var Drawings string
 //go:embed 003_signal_level.sql
 var SignalLevel string
 
+// SignalMode adds is_backtest and composite index to separate live vs backtest signals.
+//
+//go:embed 004_signal_mode.sql
+var SignalMode string
+
 // SQL is the complete, idempotent MariaDB/MySQL schema applied at startup.
-var SQL = Init + "\n" + Drawings + "\n" + SignalLevel
+var SQL = Init + "\n" + Drawings + "\n" + SignalLevel + "\n" + SignalMode

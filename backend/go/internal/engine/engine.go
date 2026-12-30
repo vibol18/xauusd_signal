@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/xau-signals/go-backend/internal/analysis"
 	"github.com/xau-signals/go-backend/internal/cache"
 	"github.com/xau-signals/go-backend/internal/candle"
 	"github.com/xau-signals/go-backend/internal/config"
@@ -490,6 +491,7 @@ func (e *Engine) Run(ctx context.Context, candles <-chan models.Candle) error {
 					slog.Warn("signal tracker failed", "error", err)
 				}
 			}
+			e.checkTrendFlip(ctx, c)
 			if !e.analyses(c.Timeframe) {
 				continue
 			}
@@ -497,6 +499,150 @@ func (e *Engine) Run(ctx context.Context, candles <-chan models.Candle) error {
 			if err := e.Analyze(ctx, c); err != nil {
 				delete(e.seen, key)
 				slog.Warn("analysis failed", "timeframe", c.Timeframe, "time", c.Time, "error", err)
+			}
+		}
+	}
+}
+
+func (e *Engine) buildTrendSignal(c models.Candle, flip analysis.TrailFlip, isBacktest bool) models.Signal {
+	prefix := "trend"
+	session := "LIVE"
+	if isBacktest {
+		prefix = "bt-trend"
+		session = "BACKTEST"
+	}
+	symbol := c.Symbol
+	if symbol == "" && e.cfg != nil {
+		symbol = e.cfg.Symbol
+	}
+	if symbol == "" {
+		symbol = "XAUUSD"
+	}
+	confScore := 75.0
+	if flip.Direction == "SELL" {
+		confScore = -75.0
+	}
+	return models.Signal{
+		ID:          fmt.Sprintf("%s-%s-%s-%d-%s", prefix, symbol, c.Timeframe, c.Time, flip.Direction),
+		Symbol:      symbol,
+		Direction:   flip.Direction,
+		Timeframe:   c.Timeframe,
+		Time:        c.Time,
+		Entry:       flip.Entry,
+		SL:          flip.SL,
+		TP1:         flip.TP1,
+		TP2:         flip.TP2,
+		TP3:         flip.TP3,
+		RR:          flip.RR,
+		Confidence:  75.0,
+		Confluence:  confScore,
+		SignalLevel: models.LevelTrend,
+		Session:     session,
+		Reasons:     []string{fmt.Sprintf("Stepped ATR Trail (10, 3.0) flipped %s on closed %s candle", flip.Direction, c.Timeframe)},
+		WhyNot:      []string{},
+		Breakdown:   []models.ConceptScore{},
+		ML:          models.MLResult{ModelVersion: "trail-10-3"},
+		Status:      models.StatusOpen,
+		IsBacktest:  isBacktest,
+	}
+}
+
+func (e *Engine) checkTrendFlip(ctx context.Context, c models.Candle) {
+	if e == nil || e.candles == nil || !c.Closed || strings.EqualFold(c.Timeframe, models.TFM1) {
+		return
+	}
+	recent := e.candles.Recent(c.Timeframe, 250)
+	if len(recent) < 15 {
+		return
+	}
+	flips := analysis.DetectTrailFlips(recent, 10, 3.0)
+	if len(flips) == 0 {
+		return
+	}
+	latest := flips[len(flips)-1]
+	if latest.Time != c.Time {
+		return
+	}
+	sig := e.buildTrendSignal(c, latest, false)
+	if e.tracker != nil {
+		e.tracker.CloseOppositeTrend(ctx, sig.Symbol, sig.Timeframe, sig.Direction, sig.Entry, time.Unix(c.Time, 0).UTC())
+		e.tracker.Add(sig)
+	}
+	if e.store != nil {
+		if err := e.store.InsertSignal(ctx, sig); err != nil {
+			slog.Warn("trend signal insert failed", "signal", sig.ID, "error", err)
+		}
+	}
+	if e.hub != nil {
+		e.hub.Broadcast(models.WSMessage{Type: "signal", Data: sig, TS: time.Now().UnixMilli()})
+	}
+	if e.publisher != nil {
+		if err := e.publisher.Publish(ctx, cache.ChannelSignals, sig); err != nil {
+			slog.Warn("trend signal publish failed", "signal", sig.ID, "error", err)
+		}
+	}
+}
+
+// SeedHistoricalTrendSignals replays loaded closed candles across M5..D1 so historical
+// flips are recorded cleanly with isBacktest=true and the current active flip tracks live.
+func (e *Engine) SeedHistoricalTrendSignals(ctx context.Context) {
+	if e == nil || e.candles == nil || e.store == nil {
+		return
+	}
+	for _, tf := range []string{models.TFM5, models.TFM15, models.TFM30, models.TFH1, models.TFH4, models.TFD1} {
+		if ctx.Err() != nil {
+			return
+		}
+		bars := e.candles.Recent(tf, 600)
+		if len(bars) < 20 {
+			continue
+		}
+		flips := analysis.DetectTrailFlips(bars, 10, 3.0)
+		if len(flips) == 0 {
+			continue
+		}
+		for k, fl := range flips {
+			isLatest := k == len(flips)-1
+			c := bars[fl.Index]
+			sig := e.buildTrendSignal(c, fl, !isLatest)
+			endIdx := len(bars)
+			if k+1 < len(flips) {
+				endIdx = flips[k+1].Index
+			}
+			// Simulate strictly SL-first over closed subsequent bars.
+			for j := fl.Index + 1; j < endIdx; j++ {
+				b := bars[j]
+				if sig.HitSL(b.Low, b.High) {
+					sig.Status = models.StatusSL
+					sig.OutcomePips = -math.Abs(round2(sig.Pips(sig.SL)))
+					sig.ClosedAt = b.Time
+					break
+				}
+				tier := sig.ReachedTP(b.Low, b.High)
+				if tier >= 3 {
+					sig.Status = models.StatusClosed
+					sig.OutcomePips = round2(sig.Pips(sig.TP3))
+					sig.ClosedAt = b.Time
+					break
+				} else if tier == 2 {
+					sig.Status = models.StatusTP2
+					sig.OutcomePips = round2(sig.Pips(sig.TP2))
+				} else if tier == 1 && sig.Status == models.StatusOpen {
+					sig.Status = models.StatusTP1
+					sig.OutcomePips = round2(sig.Pips(sig.TP1))
+				}
+			}
+			if !isLatest && sig.IsActive() && k+1 < len(flips) {
+				opp := bars[flips[k+1].Index]
+				sig.Status = models.StatusClosed
+				sig.OutcomePips = round2(sig.Pips(opp.Close))
+				sig.ClosedAt = opp.Time
+			}
+			if err := e.store.InsertSignal(ctx, sig); err != nil {
+				slog.Warn("seed trend signal failed", "signal", sig.ID, "error", err)
+			}
+			if isLatest && sig.IsActive() && e.tracker != nil {
+				e.tracker.Add(sig)
 			}
 		}
 	}

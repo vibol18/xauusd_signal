@@ -230,7 +230,7 @@ export function buildTradeMarkers(
   const out: GoldChartSignal[] = [];
 
   for (const s of backendSignals) {
-    if (s.timeframe !== timeframe || s.status === 'REJECTED') continue;
+    if (s.timeframe !== timeframe || s.status === 'REJECTED' || s.signalLevel === 'TREND') continue;
     if (s.direction !== 'BUY' && s.direction !== 'SELL') continue;
     if (seenIds.has(s.id)) continue;
     const candle = resolveClosedCandle(closedMap, lastClosedTime, s.time, step);
@@ -294,10 +294,10 @@ export function calculateSignals(
   const rejectedMarkers = buildRejectedMarkers(candles, timeframe, noTrades);
 
   const selectedBackend = selectedSignalId
-    ? backendSignals.find((s) => s.id === selectedSignalId && s.status !== 'REJECTED')
+    ? backendSignals.find((s) => s.id === selectedSignalId && s.status !== 'REJECTED' && s.signalLevel !== 'TREND')
     : null;
   const latestBackendForTf = backendSignals
-    .filter((s) => s.timeframe === timeframe && s.status !== 'REJECTED')
+    .filter((s) => s.timeframe === timeframe && s.status !== 'REJECTED' && s.signalLevel !== 'TREND')
     .sort((a, b) => b.time - a.time)[0] ?? null;
 
   const chosen = selectedBackend ?? latestBackendForTf ?? null;

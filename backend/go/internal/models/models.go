@@ -35,6 +35,9 @@ const (
 	StatusRejected = "REJECTED"
 	StatusPending  = "PENDING"
 	StatusNoTrade  = "NO_TRADE"
+
+	LevelStrong = "STRONG"
+	LevelTrend  = "TREND"
 )
 
 // PipUnitsPerPriceUnit documents the pip convention used for outcome_pips:
@@ -120,7 +123,7 @@ type Signal struct {
 	RR          float64        `json:"rr"`
 	Confidence  float64        `json:"confidence"`
 	Confluence  float64        `json:"confluence"`
-	SignalLevel string         `json:"signalLevel"` // STRONG, MEDIUM, EARLY
+	SignalLevel string         `json:"signalLevel"` // STRONG, MEDIUM, EARLY, TREND
 	Session     string         `json:"session"`
 	Reasons     []string       `json:"reasons"`
 	WhyNot      []string       `json:"whyNot"`
@@ -128,6 +131,14 @@ type Signal struct {
 	ML          MLResult       `json:"ml"`
 	Status      string         `json:"status"`
 	OutcomePips float64        `json:"outcomePips"`
+	IsBacktest  bool           `json:"isBacktest"`
+	ClosedAt    int64          `json:"closedAt,omitempty"`
+}
+
+// RuleRejectionCount counts rejected setups by normalized rule over a rolling window.
+type RuleRejectionCount struct {
+	Rule  string `json:"rule"`
+	Count int64  `json:"count"`
 }
 
 // NoTrade explains why a candle did not produce a signal.

@@ -43,6 +43,7 @@ type Guard struct {
 	client         *http.Client
 	crossCheckURL  string
 	crossCheckedAt time.Time
+	receivedAt     time.Time
 	issue          string
 }
 
@@ -98,7 +99,12 @@ func (g *Guard) Observe(t models.Tick) {
 	g.status.Price = price
 	g.status.Bid = t.Bid
 	g.status.Ask = t.Ask
-	g.status.UpdatedAt = time.Now().Unix()
+	g.receivedAt = time.Now()
+	if t.Time > 0 {
+		g.status.UpdatedAt = t.Time
+	} else {
+		g.status.UpdatedAt = g.receivedAt.Unix()
+	}
 	g.evaluateLocked()
 }
 
@@ -153,19 +159,14 @@ func (g *Guard) evaluateLocked() {
 		s.Reason = g.issue
 		return
 	}
-	if s.UpdatedAt <= 0 {
+	if s.UpdatedAt <= 0 || g.receivedAt.IsZero() {
 		s.Reason = "No data: waiting for first live tick"
 		return
 	}
-	age := time.Since(time.Unix(s.UpdatedAt, 0))
+	age := time.Since(g.receivedAt)
 	if age > g.maxAge {
 		s.State = "stale"
 		s.Reason = fmt.Sprintf("No data: last tick %ds old", int(age.Seconds()))
-		return
-	}
-	if age < -g.maxAge {
-		s.State = "stale"
-		s.Reason = "No data: tick timestamp is in the future"
 		return
 	}
 	if s.Price > 0 && s.CrossCheckPrice > 0 {

@@ -1,7 +1,7 @@
 """Unit tests for the non-repainting Trail stop trend-label backtester."""
 from __future__ import annotations
 
-from app.services.trend_backtester import compute_trail_flips, simulate_trend_candles
+from app.services.trend_backtester import _simulate_single_trade, compute_trail_flips, simulate_trend_candles
 
 
 def _wave_candles(n: int = 80, start: int = 1782864000, step: int = 900) -> list[dict]:
@@ -52,3 +52,25 @@ def test_unclosed_candle_is_never_emitted_as_flip():
         "closed": False,
     }]
     assert compute_trail_flips(with_forming) == closed_flips
+
+
+def test_single_candle_touching_both_tp_and_sl_counts_sl_first():
+    flip = {
+        "index": 0,
+        "time": 1782864000,
+        "direction": "BUY",
+        "entry": 3500.0,
+        "sl": 3490.0,
+        "tp1": 3510.0,
+        "tp2": 3520.0,
+        "tp3": 3530.0,
+        "rr": 1.0,
+    }
+    candles = [
+        {"time": 1782864000, "high": 3501.0, "low": 3499.0, "close": 3500.0, "closed": True},
+        {"time": 1782864900, "high": 3535.0, "low": 3488.0, "close": 3525.0, "closed": True},
+    ]
+    status, pips, closed_at = _simulate_single_trade(flip, None, candles)
+    assert status == "SL"
+    assert pips < 0
+    assert closed_at == 1782864900

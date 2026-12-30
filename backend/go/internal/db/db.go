@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -60,6 +62,10 @@ func normalizeDSN(raw string) (string, error) {
 	cfg.ParseTime = true
 	cfg.Loc = time.UTC
 	cfg.MultiStatements = true
+	if cfg.Params == nil {
+		cfg.Params = make(map[string]string)
+	}
+	cfg.Params["time_zone"] = "'+00:00'"
 	if cfg.Collation == "" {
 		cfg.Collation = "utf8mb4_unicode_ci"
 	}
@@ -316,14 +322,59 @@ func (d *DB) InsertSignal(ctx context.Context, s models.Signal) error {
 	if err != nil {
 		return err
 	}
+	var closed any
+	if s.ClosedAt > 0 {
+		closed = time.Unix(s.ClosedAt, 0).UTC()
+	}
 	_, err = d.Pool.ExecContext(ctx, `
 		INSERT IGNORE INTO signals (id, symbol, direction, timeframe, entry, sl, tp1, tp2, tp3,
 			rr, confidence, confluence, signal_level, session, reasons, why_not, breakdown, ml, status,
-			outcome_pips, created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			outcome_pips, is_backtest, closed_at, created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		s.ID, s.Symbol, s.Direction, s.Timeframe, s.Entry, s.SL, s.TP1, s.TP2, s.TP3,
 		s.RR, s.Confidence, s.Confluence, s.SignalLevel, s.Session, reasons, whyNot, breakdown, ml,
-		normalizeStatus(s.Status), s.OutcomePips, time.Unix(s.Time, 0).UTC())
+		normalizeStatus(s.Status), s.OutcomePips, s.IsBacktest, closed, time.Unix(s.Time, 0).UTC())
+	return err
+}
+
+// UpsertSignal stores or updates a deterministic signal record (used by closed-candle
+// TREND seeds and backtest persistence without duplicating existing rows).
+func (d *DB) UpsertSignal(ctx context.Context, s models.Signal) error {
+	if s.ID == "" {
+		s.ID = uuid.NewString()
+	}
+	if s.Status == "" {
+		s.Status = models.StatusOpen
+	}
+	reasons, err := jsonb(s.Reasons)
+	if err != nil {
+		return err
+	}
+	whyNot, err := jsonb(s.WhyNot)
+	if err != nil {
+		return err
+	}
+	breakdown, err := jsonb(s.Breakdown)
+	if err != nil {
+		return err
+	}
+	ml, err := jsonb(s.ML)
+	if err != nil {
+		return err
+	}
+	var closed any
+	if s.ClosedAt > 0 {
+		closed = time.Unix(s.ClosedAt, 0).UTC()
+	}
+	_, err = d.Pool.ExecContext(ctx, `
+		INSERT INTO signals (id, symbol, direction, timeframe, entry, sl, tp1, tp2, tp3,
+			rr, confidence, confluence, signal_level, session, reasons, why_not, breakdown, ml, status,
+			outcome_pips, is_backtest, closed_at, created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON DUPLICATE KEY UPDATE status=VALUES(status), outcome_pips=VALUES(outcome_pips), closed_at=VALUES(closed_at)`,
+		s.ID, s.Symbol, s.Direction, s.Timeframe, s.Entry, s.SL, s.TP1, s.TP2, s.TP3,
+		s.RR, s.Confidence, s.Confluence, s.SignalLevel, s.Session, reasons, whyNot, breakdown, ml,
+		normalizeStatus(s.Status), s.OutcomePips, s.IsBacktest, closed, time.Unix(s.Time, 0).UTC())
 	return err
 }
 
@@ -388,14 +439,14 @@ func (d *DB) UpdateSignalStatus(ctx context.Context, id, status string, outcomeP
 
 const signalColumns = `id, symbol, direction, timeframe, entry, sl, tp1, tp2, tp3, rr,
 	confidence, confluence, COALESCE(signal_level,''), session, reasons, why_not, breakdown, ml, status,
-	outcome_pips, UNIX_TIMESTAMP(created_at)`
+	outcome_pips, COALESCE(is_backtest, 0), COALESCE(UNIX_TIMESTAMP(closed_at), 0), UNIX_TIMESTAMP(created_at)`
 
 func scanSignal(row scanner) (models.Signal, error) {
 	var s models.Signal
 	var reasons, whyNot, breakdown, ml []byte
 	err := row.Scan(&s.ID, &s.Symbol, &s.Direction, &s.Timeframe, &s.Entry, &s.SL,
 		&s.TP1, &s.TP2, &s.TP3, &s.RR, &s.Confidence, &s.Confluence, &s.SignalLevel, &s.Session,
-		&reasons, &whyNot, &breakdown, &ml, &s.Status, &s.OutcomePips, &s.Time)
+		&reasons, &whyNot, &breakdown, &ml, &s.Status, &s.OutcomePips, &s.IsBacktest, &s.ClosedAt, &s.Time)
 	if err != nil {
 		return s, err
 	}
@@ -415,26 +466,56 @@ func scanSignal(row scanner) (models.Signal, error) {
 	return s, nil
 }
 
+// SignalQuery filters ListSignals requests cleanly.
+type SignalQuery struct {
+	Limit     int
+	Status    string
+	Timeframe string
+	Direction string
+	Level     string
+	Mode      string // "", "all", "live", "backtest"
+}
+
 // ListSignals returns signals ordered newest-first. An empty status means all.
 func (d *DB) ListSignals(ctx context.Context, limit int, status string) ([]models.Signal, error) {
-	return d.ListSignalsFiltered(ctx, limit, status, "")
+	return d.QuerySignals(ctx, SignalQuery{Limit: limit, Status: status})
 }
 
 // ListSignalsFiltered returns signals ordered newest-first filtered optionally by status and timeframe.
 func (d *DB) ListSignalsFiltered(ctx context.Context, limit int, status, timeframe string) ([]models.Signal, error) {
-	if limit <= 0 || limit > 1000 {
-		limit = 50
+	return d.QuerySignals(ctx, SignalQuery{Limit: limit, Status: status, Timeframe: timeframe})
+}
+
+// QuerySignals returns signals matching the structured filter newest-first.
+func (d *DB) QuerySignals(ctx context.Context, q SignalQuery) ([]models.Signal, error) {
+	limit := q.Limit
+	if limit <= 0 || limit > 5000 {
+		limit = 200
 	}
 	query := `SELECT ` + signalColumns + ` FROM signals`
 	conds := []string{}
 	args := []any{}
-	if status != "" {
+	if q.Status != "" {
 		conds = append(conds, `status=?`)
-		args = append(args, status)
+		args = append(args, q.Status)
 	}
-	if timeframe != "" {
+	if q.Timeframe != "" {
 		conds = append(conds, `timeframe=?`)
-		args = append(args, timeframe)
+		args = append(args, q.Timeframe)
+	}
+	if q.Direction != "" {
+		conds = append(conds, `direction=?`)
+		args = append(args, strings.ToUpper(q.Direction))
+	}
+	if q.Level != "" {
+		conds = append(conds, `signal_level=?`)
+		args = append(args, strings.ToUpper(q.Level))
+	}
+	switch strings.ToLower(strings.TrimSpace(q.Mode)) {
+	case "live":
+		conds = append(conds, `is_backtest=0`)
+	case "backtest":
+		conds = append(conds, `is_backtest=1`)
 	}
 	if len(conds) > 0 {
 		query += ` WHERE ` + strings.Join(conds, ` AND `)
@@ -457,10 +538,10 @@ func (d *DB) ListSignalsFiltered(ctx context.Context, limit int, status, timefra
 	return out, rows.Err()
 }
 
-// ListActiveSignals returns all signals that can still hit SL/TP levels.
+// ListActiveSignals returns live signals that can still hit SL/TP levels.
 func (d *DB) ListActiveSignals(ctx context.Context) ([]models.Signal, error) {
 	rows, err := d.Pool.QueryContext(ctx, `SELECT `+signalColumns+` FROM signals
-		WHERE status IN ('PENDING','OPEN','TP1','TP2','TP3') ORDER BY created_at ASC`)
+		WHERE is_backtest=0 AND status IN ('PENDING','OPEN','TP1','TP2','TP3') ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -600,11 +681,27 @@ func (d *DB) LogAlertDelivery(ctx context.Context, signalID, channel, recipient,
 // DefaultCostPips accounts for realistic XAUUSD spread (~30 pips) + slippage (~5 pips) per closed trade.
 const DefaultCostPips = 35.0
 
-// GetStats computes performance aggregates from stored signals. Calculations are
-// intentionally deterministic and cheap enough for an on-demand API.
+// StatsFilter configures GET /api/v1/stats aggregation.
+type StatsFilter struct {
+	Level     string   // "", "TREND", "STRONG"
+	Mode      string   // "live", "backtest", "all"
+	Timeframe string   // "", "M5", ...
+	CostPips  *float64 // override DefaultCostPips
+}
+
+// GetStats computes live performance aggregates from stored signals.
 func (d *DB) GetStats(ctx context.Context) (models.Stats, error) {
+	return d.GetStatsFiltered(ctx, StatsFilter{Mode: "live"})
+}
+
+// GetStatsFiltered computes performance aggregates matching the given filters and broker cost.
+func (d *DB) GetStatsFiltered(ctx context.Context, filter StatsFilter) (models.Stats, error) {
+	costPips := DefaultCostPips
+	if filter.CostPips != nil && *filter.CostPips >= 0 {
+		costPips = *filter.CostPips
+	}
 	stats := models.Stats{
-		SpreadSlippagePips: DefaultCostPips,
+		SpreadSlippagePips: costPips,
 		ByDirection: map[string]models.DirectionStats{
 			"BUY":  {},
 			"SELL": {},
@@ -613,7 +710,33 @@ func (d *DB) GetStats(ctx context.Context) (models.Stats, error) {
 		BySession:   map[string]models.StatBucket{},
 		ByConcept:   map[string]models.StatBucket{},
 	}
-	rows, err := d.Pool.QueryContext(ctx, `SELECT `+signalColumns+` FROM signals ORDER BY created_at ASC`)
+	query := `SELECT ` + signalColumns + ` FROM signals`
+	conds := []string{}
+	args := []any{}
+	switch strings.ToLower(strings.TrimSpace(filter.Mode)) {
+	case "backtest":
+		conds = append(conds, `is_backtest=1`)
+	case "all", "":
+		if strings.EqualFold(filter.Mode, "live") {
+			conds = append(conds, `is_backtest=0`)
+		}
+	case "live":
+		conds = append(conds, `is_backtest=0`)
+	}
+	if filter.Level != "" {
+		conds = append(conds, `signal_level=?`)
+		args = append(args, strings.ToUpper(filter.Level))
+	}
+	if filter.Timeframe != "" {
+		conds = append(conds, `timeframe=?`)
+		args = append(args, strings.ToUpper(filter.Timeframe))
+	}
+	if len(conds) > 0 {
+		query += ` WHERE ` + strings.Join(conds, ` AND `)
+	}
+	query += ` ORDER BY created_at ASC`
+
+	rows, err := d.Pool.QueryContext(ctx, query, args...)
 	if err != nil {
 		return stats, err
 	}
@@ -641,11 +764,16 @@ func (d *DB) GetStats(ctx context.Context) (models.Stats, error) {
 			continue
 		}
 		stats.ClosedSignals++
-		rrSum += s.RR
 		pips := s.OutcomePips
 		if s.Status != models.StatusExpired && s.Status != models.StatusRejected {
-			pips -= DefaultCostPips
+			pips -= costPips
 		}
+		riskPips := math.Abs(s.Entry-s.SL) * models.PipUnitsPerPriceUnit
+		realizedR := s.RR
+		if riskPips > 0 {
+			realizedR = pips / riskPips
+		}
+		rrSum += realizedR
 		stats.TotalPips += pips
 		equity += pips
 		stats.EquityCurve = append(stats.EquityCurve, models.EquityPoint{Time: s.Time, Equity: equity})
@@ -677,7 +805,7 @@ func (d *DB) GetStats(ctx context.Context) (models.Stats, error) {
 		da := dirMap[dKey]
 		da.trades++
 		da.totalPips += pips
-		da.rrSum += s.RR
+		da.rrSum += realizedR
 		da.eq += pips
 		if da.eq > da.peak {
 			da.peak = da.eq
@@ -692,8 +820,8 @@ func (d *DB) GetStats(ctx context.Context) (models.Stats, error) {
 			da.losses++
 			da.grossLoss += -pips
 		}
-		updateBucket(stats.ByTimeframe, s.Timeframe, pips, won, s.RR)
-		updateBucket(stats.BySession, s.Session, pips, won, s.RR)
+		updateBucket(stats.ByTimeframe, s.Timeframe, pips, won, realizedR)
+		updateBucket(stats.BySession, s.Session, pips, won, realizedR)
 		seen := map[string]bool{}
 		for _, c := range s.Breakdown {
 			aligned := (s.Direction == "BUY" && c.Score > 0) || (s.Direction == "SELL" && c.Score < 0)
@@ -701,7 +829,7 @@ func (d *DB) GetStats(ctx context.Context) (models.Stats, error) {
 				continue
 			}
 			seen[c.Concept] = true
-			updateBucket(stats.ByConcept, c.Concept, pips, won, s.RR)
+			updateBucket(stats.ByConcept, c.Concept, pips, won, realizedR)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -741,6 +869,92 @@ func (d *DB) GetStats(ctx context.Context) (models.Stats, error) {
 		stats.ProfitFactor = grossProfit
 	}
 	return stats, nil
+}
+
+func normalizeRejectionRule(raw string) string {
+	r := strings.TrimSpace(raw)
+	if r == "" {
+		return ""
+	}
+	if idx := strings.Index(r, ": current"); idx > 0 {
+		return strings.TrimSpace(r[:idx])
+	}
+	lower := strings.ToLower(r)
+	switch {
+	case strings.HasPrefix(lower, "confluence"):
+		return "Confluence score below minimum"
+	case strings.HasPrefix(lower, "ml confidence"):
+		return "ML confidence below minimum"
+	case strings.HasPrefix(lower, "ml direction opposes"):
+		return "ML direction opposes concept confluence"
+	case strings.HasPrefix(lower, "ml buy/sell probabilities"):
+		return "ML buy/sell probabilities nearly tied"
+	case strings.Contains(lower, "mtf conflict"):
+		return "MTF conflict: higher timeframe opposes entry"
+	case strings.HasPrefix(lower, "high-impact news"):
+		return "High-impact news blackout window"
+	case strings.HasPrefix(lower, "analysis unavailable"):
+		return "AI analysis error / unavailable"
+	case strings.Contains(lower, "did not emit a qualifying signal"):
+		return "No qualifying gate pass"
+	case strings.Index(r, ":") > 0 && strings.Contains(r[:strings.Index(r, ":")], "."):
+		return "" // concept explanation line, not a hard gate rule
+	case strings.Contains(lower, "fvg") || strings.Contains(lower, "order block") ||
+		strings.Contains(lower, "supertrend") || strings.Contains(lower, "ema stack") ||
+		strings.Contains(lower, "cloud") || strings.Contains(lower, "fib") ||
+		strings.Contains(lower, "value area") || strings.Contains(lower, "clustered") ||
+		strings.Contains(lower, "market structure") || strings.Contains(lower, "rejection wick"):
+		return "" // directional indicator description, not gate failure rule
+	}
+	return r
+}
+
+// GetRejectionSummary aggregates rejected rules across no_trade_decisions for the last N days.
+func (d *DB) GetRejectionSummary(ctx context.Context, days int) ([]models.RuleRejectionCount, error) {
+	if days <= 0 || days > 365 {
+		days = 30
+	}
+	rows, err := d.Pool.QueryContext(ctx, `
+		SELECT reasons FROM no_trade_decisions
+		WHERE created_at >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY)`, days)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := make(map[string]int64)
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var reasons []string
+		if err := json.Unmarshal(raw, &reasons); err != nil {
+			continue
+		}
+		seenInRow := make(map[string]bool)
+		for _, r := range reasons {
+			rule := normalizeRejectionRule(r)
+			if rule == "" || seenInRow[rule] {
+				continue
+			}
+			seenInRow[rule] = true
+			counts[rule]++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]models.RuleRejectionCount, 0, len(counts))
+	for rule, count := range counts {
+		out = append(out, models.RuleRejectionCount{Rule: rule, Count: count})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count == out[j].Count {
+			return out[i].Rule < out[j].Rule
+		}
+		return out[i].Count > out[j].Count
+	})
+	return out, nil
 }
 
 func finalizeBuckets(m map[string]models.StatBucket) {

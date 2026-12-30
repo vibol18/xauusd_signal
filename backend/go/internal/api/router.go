@@ -53,6 +53,7 @@ func New(d Deps) *gin.Engine {
 		v1.GET("/candles", s.candles)
 		v1.GET("/signals", s.signals)
 		v1.GET("/no-trade", s.noTrade)
+		v1.GET("/rejections-summary", s.rejectionsSummary)
 		v1.GET("/recommendation", s.recommendation)
 		v1.GET("/stats", s.stats)
 		v1.GET("/calendar", s.calendar)

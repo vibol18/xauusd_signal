@@ -16,16 +16,18 @@ type DirectionFilter = Direction | 'ALL';
 type TFFilter = Timeframe | 'ALL';
 type StatusFilter = SignalStatus | 'ALL';
 type LevelFilter = SignalLevel | 'ALL';
+type SourceFilter = 'ALL' | 'LIVE' | 'BACKTEST';
 
 const STATUS_OPTIONS: SignalStatus[] = ['PENDING', 'OPEN', 'TP1', 'TP2', 'TP3', 'SL', 'CLOSED', 'EXPIRED'];
 const LEVEL_TONE: Record<SignalLevel, { text: string; bg: string; border: string }> = {
   STRONG: { text: 'text-gold', bg: 'bg-gold/10', border: 'border-gold/35' },
+  TREND: { text: 'text-bull', bg: 'bg-bull/10', border: 'border-bull/35' },
   MEDIUM: { text: 'text-slate', bg: 'bg-slate/10', border: 'border-slate/35' },
   EARLY: { text: 'text-slate', bg: 'bg-slate/10', border: 'border-slate/35' },
 };
-const SIGNAL_LEVELS: SignalLevel[] = ['STRONG', 'MEDIUM', 'EARLY'];
-const LEVEL_LABELS: Record<SignalLevel, string> = { STRONG: 'STRONG', MEDIUM: 'MEDIUM', EARLY: 'WATCH' };
-const LEVEL_RISK_NOTES: Record<SignalLevel, string> = { STRONG: '', MEDIUM: 'Increasing risk management needed', EARLY: 'Early entry - use smaller position size' };
+const SIGNAL_LEVELS: SignalLevel[] = ['TREND', 'STRONG', 'MEDIUM', 'EARLY'];
+const LEVEL_LABELS: Record<SignalLevel, string> = { STRONG: 'STRONG', TREND: 'TREND', MEDIUM: 'MEDIUM', EARLY: 'WATCH' };
+const LEVEL_RISK_NOTES: Record<SignalLevel, string> = { STRONG: '', TREND: '', MEDIUM: 'Increasing risk management needed', EARLY: 'Early entry - use smaller position size' };
 
 export function SignalFeed() {
   const signals = useStore((state) => state.signals);
@@ -35,14 +37,16 @@ export function SignalFeed() {
   const [timeframe, setTimeframe] = useState<TFFilter>('ALL');
   const [status, setStatus] = useState<StatusFilter>('ALL');
   const [level, setLevel] = useState<LevelFilter>('ALL');
+  const [source, setSource] = useState<SourceFilter>('ALL');
 
   const filtered = useMemo(
     () => signals.filter((s) =>
       (direction === 'ALL' || s.direction === direction) &&
       (timeframe === 'ALL' || s.timeframe === timeframe) &&
       (status === 'ALL' || s.status === status) &&
-      (level === 'ALL' || s.signalLevel === level)),
-    [signals, direction, timeframe, status, level],
+      (level === 'ALL' || s.signalLevel === level) &&
+      (source === 'ALL' || (source === 'BACKTEST' ? Boolean(s.isBacktest) : !s.isBacktest))),
+    [signals, direction, timeframe, status, level, source],
   );
 
   const selectClass = 'rounded-md border border-line bg-elevated px-2 py-1 text-[11px] text-fg outline-none focus:border-gold/60';
@@ -71,9 +75,14 @@ export function SignalFeed() {
           <option value="ALL">All statuses</option>
           {STATUS_OPTIONS.map((option) => <option key={option} value={option}>{STATUS_LABEL[option]}</option>)}
         </select>
-        <select value={level} onChange={(e) => setLevel(e.target.value as LevelFilter)} className={selectClass} aria-label="Filter by signal level">
-          <option value="ALL">All levels</option>
+        <select value={level} onChange={(e) => setLevel(e.target.value as LevelFilter)} className={selectClass} aria-label="Filter by signal type">
+          <option value="ALL">All types</option>
           {SIGNAL_LEVELS.map((lvl) => <option key={lvl} value={lvl}>{LEVEL_LABELS[lvl as SignalLevel]}</option>)}
+        </select>
+        <select value={source} onChange={(e) => setSource(e.target.value as SourceFilter)} className={selectClass} aria-label="Filter by source">
+          <option value="ALL">Live &amp; Backtest</option>
+          <option value="LIVE">Live only</option>
+          <option value="BACKTEST">Backtest only</option>
         </select>
       </div>
 
@@ -147,10 +156,15 @@ export function SignalFeed() {
                 <div className="mt-1 text-[10px] text-info">{riskNote}</div>
               )}
               {signal.signalLevel && (
-                <div className="mt-1 text-[10px]">
-                  <span className={levelTone.text}>
+                <div className="mt-1 flex items-center gap-1.5 text-[10px]">
+                  <span className={`rounded border px-1.5 py-0.5 font-mono font-bold ${levelTone?.border ?? 'border-line'} ${levelTone?.bg ?? 'bg-elevated'} ${levelTone?.text ?? 'text-fg'}`}>
                     {LEVEL_LABELS[signal.signalLevel as SignalLevel] ?? signal.signalLevel}
                   </span>
+                  {signal.isBacktest && (
+                    <span className="rounded border border-info/35 bg-info/10 px-1.5 py-0.5 font-mono text-[9px] text-info">
+                      backtest
+                    </span>
+                  )}
                 </div>
               )}
             </button>

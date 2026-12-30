@@ -6,6 +6,7 @@ import type {
   LoginResponse,
   NoTrade,
   PublicSettings,
+  RuleRejectionCount,
   Signal,
   SignalStatus,
   Stats,
@@ -211,11 +212,13 @@ export async function getCandles(
 }
 
 export async function getSignals(
-  options: { limit?: number; status?: SignalStatus; timeframe?: Timeframe; signal?: AbortSignal } = {},
+  options: { limit?: number; status?: SignalStatus; timeframe?: Timeframe; level?: string; mode?: string; signal?: AbortSignal } = {},
 ): Promise<Signal[]> {
-  const params = new URLSearchParams({ limit: String(options.limit ?? 100) });
+  const params = new URLSearchParams({ limit: String(options.limit ?? 500) });
   if (options.status) params.set('status', options.status);
   if (options.timeframe) params.set('timeframe', options.timeframe);
+  if (options.level) params.set('level', options.level);
+  if (options.mode) params.set('mode', options.mode);
   const payload = await request<unknown>(`/api/v1/signals?${params.toString()}`, { signal: options.signal });
   return unwrapArray(payload, 'signals')
     .map(normalizeSignal)
@@ -235,8 +238,30 @@ export async function getNoTrade(
     .sort((a, b) => b.time - a.time);
 }
 
-export async function getStats(signal?: AbortSignal): Promise<Stats> {
-  return normalizeStats(await request<unknown>('/api/v1/stats', { signal }));
+export async function getStats(
+  optionsOrSignal?: AbortSignal | { signal?: AbortSignal; level?: string; mode?: string; timeframe?: string; costPips?: number },
+): Promise<Stats> {
+  const opts = optionsOrSignal instanceof AbortSignal ? { signal: optionsOrSignal } : (optionsOrSignal ?? {});
+  const params = new URLSearchParams();
+  if (opts.level) params.set('level', opts.level);
+  if (opts.mode) params.set('mode', opts.mode);
+  if (opts.timeframe) params.set('timeframe', opts.timeframe);
+  if (opts.costPips !== undefined && Number.isFinite(opts.costPips)) params.set('costPips', String(opts.costPips));
+  const query = params.toString();
+  return normalizeStats(await request<unknown>(`/api/v1/stats${query ? `?${query}` : ''}`, { signal: opts.signal }));
+}
+
+export async function getRejectionsSummary(
+  days = 30,
+  signal?: AbortSignal,
+): Promise<{ days: number; rules: RuleRejectionCount[] }> {
+  const payload = await request<unknown>(`/api/v1/rejections-summary?days=${days}`, { signal });
+  if (!isObj(payload) || !Array.isArray(payload.rules)) return { days, rules: [] };
+  const rules = payload.rules
+    .filter(isObj)
+    .map((r) => ({ rule: str(r.rule), count: Number(r.count) || 0 }))
+    .filter((r) => r.rule);
+  return { days: Number(payload.days) || days, rules };
 }
 
 export async function getCalendar(signal?: AbortSignal): Promise<EconomicEvent[]> {
@@ -304,7 +329,7 @@ export async function postBacktest(body: BacktestRequest, signal?: AbortSignal):
 }
 
 export async function postTrendBacktest(
-  body: { days?: number; spreadPips?: number; slippagePips?: number; timeframes?: string[] } = {},
+  body: { days?: number; spreadPips?: number; slippagePips?: number; timeframes?: string[]; persist?: boolean } = {},
   signal?: AbortSignal,
 ): Promise<TrendBacktestResponse> {
   return request<TrendBacktestResponse>('/api/v1/backtest-trend', {

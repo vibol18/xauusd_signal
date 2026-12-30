@@ -172,6 +172,38 @@ func (t *Tracker) OnTick(ctx context.Context, tick models.Tick) error {
 	return nil
 }
 
+// CloseOppositeTrend closes any active TREND signal for (symbol, timeframe)
+// whose direction opposes newDirection when a confirmed opposite trend flip closes.
+func (t *Tracker) CloseOppositeTrend(ctx context.Context, symbol, timeframe, newDirection string, closePrice float64, closedAt time.Time) {
+	if t == nil || closePrice <= 0 {
+		return
+	}
+	t.mu.Lock()
+	snapshot := make([]models.Signal, 0, len(t.signals))
+	for _, s := range t.signals {
+		snapshot = append(snapshot, s)
+	}
+	t.mu.Unlock()
+	if closedAt.IsZero() {
+		closedAt = time.Now().UTC()
+	}
+	for _, s := range snapshot {
+		if !s.IsActive() || s.IsBacktest {
+			continue
+		}
+		if s.SignalLevel != models.LevelTrend {
+			continue
+		}
+		if !stringsEqualFold(s.Timeframe, timeframe) || (symbol != "" && !stringsEqualFold(s.Symbol, symbol)) {
+			continue
+		}
+		if stringsEqualFold(s.Direction, newDirection) {
+			continue
+		}
+		t.transition(ctx, s, models.StatusClosed, closePrice, closedAt)
+	}
+}
+
 // OnCandle checks stops and targets on every closed M1 candle.
 func (t *Tracker) OnCandle(ctx context.Context, c models.Candle) error {
 	if t == nil || c.Timeframe != models.TFM1 || !c.Closed {

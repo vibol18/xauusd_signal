@@ -339,6 +339,7 @@ func backfill(ctx context.Context, cfg *config.Config, manager *feed.Manager, bu
 		slog.Info("backfill complete", "timeframe", tf, "candles", len(candles))
 	}
 	if analyzer != nil {
+		analyzer.SeedHistoricalTrendSignals(ctx)
 		analyzer.CatchUpLatestClosed(ctx)
 	}
 }

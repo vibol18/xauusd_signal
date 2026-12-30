@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 import logging
 import time
 from typing import Any
@@ -31,7 +32,7 @@ BITFINEX_TF: dict[str, str] = {
     "M15": "15m",
     "M30": "30m",
     "H1": "1h",
-    "H4": "1h",  # fetched as 1h and aggregated into clean 4h UTC buckets
+    "H4": "1h",
     "D1": "1D",
 }
 
@@ -41,7 +42,7 @@ def compute_trail_flips(
     period: int = 10,
     multiplier: float = 3.0,
 ) -> list[dict[str, Any]]:
-    """Mirror frontend computeSteppedAtrTrail strictly on closed candles."""
+    """Mirror frontend computeSteppedAtrTrail strictly on closed candles (no lookahead)."""
     if len(candles) < period + 1:
         return []
 
@@ -78,16 +79,77 @@ def compute_trail_flips(
         stop = lower if trend == 1 else upper
 
         if i >= period and trend != prev_trend:
+            direction = "BUY" if trend == 1 else "SELL"
+            sign = 1 if direction == "BUY" else -1
+            risk = max(abs(close - stop), 0.10)
             flips.append({
                 "index": i,
                 "time": int(c["time"]),
-                "direction": "BUY" if trend == 1 else "SELL",
-                "entry": close,
-                "sl": stop,
+                "direction": direction,
+                "entry": round(close, 2),
+                "sl": round(close - sign * risk, 2),
+                "tp1": round(close + sign * risk, 2),
+                "tp2": round(close + sign * 2 * risk, 2),
+                "tp3": round(close + sign * 3 * risk, 2),
+                "rr": 1.0,
             })
         prev_close = close
 
     return flips
+
+
+def _simulate_single_trade(
+    cur: dict[str, Any],
+    next_flip_index: int | None,
+    closed_candles: list[dict[str, Any]],
+) -> tuple[str, float, int]:
+    """Track SL / TP1 / TP2 / TP3 / opposite-flip exit on subsequent bars (SL checked first!)."""
+    sign = 1 if cur["direction"] == "BUY" else -1
+    entry = cur["entry"]
+    sl = cur["sl"]
+    tp1 = cur["tp1"]
+    tp2 = cur["tp2"]
+    tp3 = cur["tp3"]
+    status = "OPEN"
+    exit_price = entry
+    closed_at = 0
+    end_idx = next_flip_index if next_flip_index is not None else len(closed_candles)
+
+    for j in range(cur["index"] + 1, end_idx):
+        bar = closed_candles[j]
+        high = float(bar["high"])
+        low = float(bar["low"])
+        bar_time = int(bar["time"])
+
+        # Rule 3: if one candle touches both SL and TP, count SL first.
+        sl_hit = (low <= sl) if sign > 0 else (high >= sl)
+        if sl_hit:
+            pips = -abs(entry - sl) / PIP_SIZE
+            return "SL", round(pips, 2), bar_time
+
+        tp3_hit = (high >= tp3) if sign > 0 else (low <= tp3)
+        tp2_hit = (high >= tp2) if sign > 0 else (low <= tp2)
+        tp1_hit = (high >= tp1) if sign > 0 else (low <= tp1)
+        if tp3_hit:
+            pips = abs(tp3 - entry) / PIP_SIZE
+            return "CLOSED", round(pips, 2), bar_time
+        if tp2_hit:
+            status = "TP2"
+            exit_price = tp2
+        elif tp1_hit and status in ("OPEN", "PENDING"):
+            status = "TP1"
+            exit_price = tp1
+
+    if next_flip_index is not None:
+        opp_bar = closed_candles[next_flip_index]
+        exit_price = float(opp_bar["close"])
+        closed_at = int(opp_bar["time"])
+        pips = (exit_price - entry) * sign / PIP_SIZE
+        # If SL did not trigger before opposite signal, close by opposite signal.
+        return "CLOSED", round(pips, 2), closed_at
+
+    pips = (exit_price - entry) * sign / PIP_SIZE if status in ("TP1", "TP2") else 0.0
+    return status, round(pips, 2), 0
 
 
 def simulate_trend_candles(
@@ -99,9 +161,11 @@ def simulate_trend_candles(
     multiplier: float = 3.0,
     initial_balance: float = 10_000.0,
     source: str = "real-market",
+    include_trades: bool = False,
 ) -> dict[str, Any]:
-    """Simulate flip-to-flip Trail trend trades with spread & slippage on closed candles."""
-    flips = compute_trail_flips(candles, period=period, multiplier=multiplier)
+    """Simulate closed-candle Trail trend trades (SL-first, opposite close, spread cost)."""
+    closed_candles = [c for c in candles if c.get("closed") is not False]
+    flips = compute_trail_flips(closed_candles, period=period, multiplier=multiplier)
     cost_pips = max(0.0, float(spread_pips) + float(slippage_pips))
 
     def _empty_dir() -> dict[str, float]:
@@ -129,53 +193,67 @@ def simulate_trend_candles(
     wins = 0
     losses = 0
     total_trades = 0
+    recorded_trades: list[dict[str, Any]] = []
 
-    closed_candles = [c for c in candles if c.get("closed") is not False]
-    if len(flips) >= 2:
-        for k in range(len(flips)):
-            cur = flips[k]
-            nxt = flips[k + 1] if k + 1 < len(flips) else None
-            if nxt is None:
-                continue  # only score completed closed-candle flip-to-flip trades
-            sign = 1 if cur["direction"] == "BUY" else -1
-            raw_pips = (nxt["entry"] - cur["entry"]) / PIP_SIZE * sign
-            net_pips = raw_pips - cost_pips
+    for k, cur in enumerate(flips):
+        nxt_idx = flips[k + 1]["index"] if k + 1 < len(flips) else None
+        status, raw_pips, closed_at = _simulate_single_trade(cur, nxt_idx, closed_candles)
+        if include_trades:
+            recorded_trades.append({
+                "id": f"bt-trend-XAUUSD-{timeframe}-{cur['time']}-{cur['direction']}",
+                "symbol": "XAUUSD",
+                "direction": cur["direction"],
+                "timeframe": timeframe,
+                "time": cur["time"],
+                "entry": cur["entry"],
+                "sl": cur["sl"],
+                "tp1": cur["tp1"],
+                "tp2": cur["tp2"],
+                "tp3": cur["tp3"],
+                "rr": cur["rr"],
+                "status": status,
+                "outcomePips": raw_pips,
+                "closedAt": closed_at,
+                "source": source,
+            })
 
-            total_trades += 1
-            equity_pips += net_pips
-            if equity_pips > peak_pips:
-                peak_pips = equity_pips
-            dd = peak_pips - equity_pips
-            if dd > max_dd_pips:
-                max_dd_pips = dd
+        if status not in ("SL", "CLOSED"):
+            continue
+        net_pips = raw_pips - cost_pips
+        total_trades += 1
+        equity_pips += net_pips
+        if equity_pips > peak_pips:
+            peak_pips = equity_pips
+        dd = peak_pips - equity_pips
+        if dd > max_dd_pips:
+            max_dd_pips = dd
 
-            d = dir_acc[cur["direction"]]
-            d["trades"] += 1
-            d["profitPips"] += net_pips
-            d["eq"] += net_pips
-            if d["eq"] > d["peak"]:
-                d["peak"] = d["eq"]
-            d_dd = d["peak"] - d["eq"]
-            if d_dd > d["maxDrawdownPips"]:
-                d["maxDrawdownPips"] = d_dd
+        d = dir_acc[cur["direction"]]
+        d["trades"] += 1
+        d["profitPips"] += net_pips
+        d["eq"] += net_pips
+        if d["eq"] > d["peak"]:
+            d["peak"] = d["eq"]
+        d_dd = d["peak"] - d["eq"]
+        if d_dd > d["maxDrawdownPips"]:
+            d["maxDrawdownPips"] = d_dd
 
-            if net_pips > 0:
-                wins += 1
-                gross_profit += net_pips
-                d["wins"] += 1
-                d["grossProfit"] += net_pips
-            else:
-                losses += 1
-                gross_loss += abs(net_pips)
-                d["losses"] += 1
-                d["grossLoss"] += abs(net_pips)
+        if net_pips > 0:
+            wins += 1
+            gross_profit += net_pips
+            d["wins"] += 1
+            d["grossProfit"] += net_pips
+        else:
+            losses += 1
+            gross_loss += abs(net_pips)
+            d["losses"] += 1
+            d["grossLoss"] += abs(net_pips)
 
     start_time = int(closed_candles[0]["time"]) if closed_candles else 0
     end_time = int(closed_candles[-1]["time"]) if closed_candles else 0
     days_covered = round(max(0.0, (end_time - start_time) / 86400.0), 1) if start_time and end_time else 0.0
     win_rate = round((wins / total_trades) * 100.0, 2) if total_trades > 0 else 0.0
     pf = round(gross_profit / gross_loss, 3) if gross_loss > 0 else (99.0 if gross_profit > 0 else 0.0)
-    # 1 standard XAUUSD lot (100 oz) => 1 pip ($0.01) = $1.00 USD
     profit_usd = round(equity_pips * 1.0, 2)
     max_dd_pct = round(min(100.0, (max_dd_pips * 1.0 / max(1.0, initial_balance)) * 100.0), 2)
 
@@ -195,7 +273,7 @@ def simulate_trend_candles(
             "maxDrawdownPips": round(d["maxDrawdownPips"], 2),
         }
 
-    return {
+    out: dict[str, Any] = {
         "timeframe": timeframe,
         "source": source,
         "bars": len(closed_candles),
@@ -217,6 +295,9 @@ def simulate_trend_candles(
         "maxDrawdownPct": max_dd_pct,
         "byDirection": by_direction,
     }
+    if include_trades:
+        out["signals"] = recorded_trades
+    return out
 
 
 def _aggregate_h4(h1_candles: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -298,10 +379,54 @@ def fetch_real_candles_bitfinex(
     return out
 
 
+def _persist_backtest_signals(all_trades: list[dict[str, Any]]) -> int:
+    """Persist closed/open TREND backtest signals into MariaDB signals (is_backtest=1)."""
+    if not all_trades:
+        return 0
+    from app.services.trainer import Trainer
+
+    conn = Trainer()._mysql_connection()
+    saved = 0
+    sql = (
+        "INSERT INTO signals (id, symbol, direction, timeframe, entry, sl, tp1, tp2, tp3, "
+        "rr, confidence, confluence, signal_level, session, reasons, why_not, breakdown, ml, "
+        "status, outcome_pips, is_backtest, closed_at, created_at) "
+        "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,1,%s,%s) "
+        "ON DUPLICATE KEY UPDATE status=VALUES(status), outcome_pips=VALUES(outcome_pips), closed_at=VALUES(closed_at)"
+    )
+    ml_json = json.dumps({"buy": 0, "sell": 0, "noTrade": 0, "modelVersion": "trail-10-3"})
+    params: list[tuple[Any, ...]] = []
+    for t in all_trades:
+        created_dt = datetime.fromtimestamp(int(t["time"]), tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        closed_dt = (
+            datetime.fromtimestamp(int(t["closedAt"]), tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+            if t.get("closedAt")
+            else None
+        )
+        reason_json = json.dumps([f"Stepped ATR Trail (10, 3.0) backtest {t['direction']} ({t.get('source', '')})"])
+        conf_score = 75.0 if t["direction"] == "BUY" else -75.0
+        params.append((
+            t["id"], t["symbol"], t["direction"], t["timeframe"],
+            t["entry"], t["sl"], t["tp1"], t["tp2"], t["tp3"], t["rr"],
+            75.0, conf_score, "TREND", "BACKTEST", reason_json, "[]", "[]", ml_json,
+            t["status"], t["outcomePips"], closed_dt, created_dt,
+        ))
+    try:
+        with conn.cursor() as cur:
+            for i in range(0, len(params), 500):
+                batch = params[i : i + 500]
+                cur.executemany(sql, batch)
+                saved += len(batch)
+    finally:
+        conn.close()
+    return saved
+
+
 async def run_trend_backtest(request: TrendBacktestRequest) -> TrendBacktestResponse:
     timeframes = [tf.upper() for tf in (request.timeframes or ["M5", "M15", "M30", "H1", "H4", "D1"])]
     days = max(180, int(request.days))
     results: list[dict[str, Any]] = []
+    all_trades: list[dict[str, Any]] = []
     for tf in timeframes:
         if tf not in TF_MINUTES:
             continue
@@ -313,12 +438,19 @@ async def run_trend_backtest(request: TrendBacktestRequest) -> TrendBacktestResp
             slippage_pips=request.slippage_pips,
             initial_balance=request.initial_balance,
             source="bitfinex:XAUTUSD",
+            include_trades=bool(request.persist),
         )
+        if request.persist:
+            all_trades.extend(res.pop("signals", []))
         results.append(res)
+    saved_count = 0
+    if request.persist and all_trades:
+        saved_count = _persist_backtest_signals(all_trades)
     return TrendBacktestResponse(
         days=days,
         spread_pips=request.spread_pips,
         slippage_pips=request.slippage_pips,
+        persisted_signals=saved_count,
         results=results,
     )
 
