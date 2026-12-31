@@ -483,7 +483,11 @@ func (e *Engine) Run(ctx context.Context, candles <-chan models.Candle) error {
 			if e.tracker != nil {
 				if e.cfg.SignalMaxAgeMinutes > 0 {
 					maxAge := time.Duration(e.cfg.SignalMaxAgeMinutes) * time.Minute
-					if err := e.tracker.ExpireStale(ctx, time.Now(), maxAge); err != nil {
+					nowRef := time.Now().UTC()
+					if ct := time.Unix(c.Time, 0).UTC(); ct.After(nowRef) {
+						nowRef = ct
+					}
+					if err := e.tracker.ExpireStale(ctx, nowRef, maxAge); err != nil {
 						slog.Warn("signal expiry failed", "error", err)
 					}
 				}
@@ -506,10 +510,8 @@ func (e *Engine) Run(ctx context.Context, candles <-chan models.Candle) error {
 
 func (e *Engine) buildTrendSignal(c models.Candle, flip analysis.TrailFlip, isBacktest bool) models.Signal {
 	prefix := "trend"
-	session := "LIVE"
 	if isBacktest {
 		prefix = "bt-trend"
-		session = "BACKTEST"
 	}
 	symbol := c.Symbol
 	if symbol == "" && e.cfg != nil {
@@ -517,10 +519,6 @@ func (e *Engine) buildTrendSignal(c models.Candle, flip analysis.TrailFlip, isBa
 	}
 	if symbol == "" {
 		symbol = "XAUUSD"
-	}
-	confScore := 75.0
-	if flip.Direction == "SELL" {
-		confScore = -75.0
 	}
 	return models.Signal{
 		ID:          fmt.Sprintf("%s-%s-%s-%d-%s", prefix, symbol, c.Timeframe, c.Time, flip.Direction),
@@ -534,10 +532,10 @@ func (e *Engine) buildTrendSignal(c models.Candle, flip analysis.TrailFlip, isBa
 		TP2:         flip.TP2,
 		TP3:         flip.TP3,
 		RR:          flip.RR,
-		Confidence:  75.0,
-		Confluence:  confScore,
+		Confidence:  0,
+		Confluence:  0,
 		SignalLevel: models.LevelTrend,
-		Session:     session,
+		Session:     sessionForTime(c.Time),
 		Reasons:     []string{fmt.Sprintf("Stepped ATR Trail (10, 3.0) flipped %s on closed %s candle", flip.Direction, c.Timeframe)},
 		WhyNot:      []string{},
 		Breakdown:   []models.ConceptScore{},
@@ -548,9 +546,10 @@ func (e *Engine) buildTrendSignal(c models.Candle, flip analysis.TrailFlip, isBa
 }
 
 func (e *Engine) checkTrendFlip(ctx context.Context, c models.Candle) {
-	if e == nil || e.candles == nil || !c.Closed || strings.EqualFold(c.Timeframe, models.TFM1) {
+	if e == nil || e.candles == nil || !c.Closed {
 		return
 	}
+	started := time.Now()
 	recent := e.candles.Recent(c.Timeframe, 250)
 	if len(recent) < 15 {
 		return
@@ -581,15 +580,17 @@ func (e *Engine) checkTrendFlip(ctx context.Context, c models.Candle) {
 			slog.Warn("trend signal publish failed", "signal", sig.ID, "error", err)
 		}
 	}
+	slog.Info("trend signal emitted", "signal", sig.ID, "timeframe", c.Timeframe, "direction", sig.Direction, "session", sig.Session, "processMs", time.Since(started).Milliseconds())
 }
 
-// SeedHistoricalTrendSignals replays loaded closed candles across M5..D1 so historical
-// flips are recorded cleanly with isBacktest=true and the current active flip tracks live.
+// SeedHistoricalTrendSignals registers only the latest confirmed closed-candle
+// TREND flip per timeframe (M1..D1) as live (is_backtest=0, INSERT IGNORE) so
+// startup never mixes short-history snapshots into the 6-month backtest bucket.
 func (e *Engine) SeedHistoricalTrendSignals(ctx context.Context) {
 	if e == nil || e.candles == nil || e.store == nil {
 		return
 	}
-	for _, tf := range []string{models.TFM5, models.TFM15, models.TFM30, models.TFH1, models.TFH4, models.TFD1} {
+	for _, tf := range []string{models.TFM1, models.TFM5, models.TFM15, models.TFM30, models.TFH1, models.TFH4, models.TFD1} {
 		if ctx.Err() != nil {
 			return
 		}
@@ -601,49 +602,37 @@ func (e *Engine) SeedHistoricalTrendSignals(ctx context.Context) {
 		if len(flips) == 0 {
 			continue
 		}
-		for k, fl := range flips {
-			isLatest := k == len(flips)-1
-			c := bars[fl.Index]
-			sig := e.buildTrendSignal(c, fl, !isLatest)
-			endIdx := len(bars)
-			if k+1 < len(flips) {
-				endIdx = flips[k+1].Index
+		fl := flips[len(flips)-1]
+		c := bars[fl.Index]
+		sig := e.buildTrendSignal(c, fl, false)
+		// Replay closed subsequent bars strictly SL-first to catch any level hit before restart.
+		for j := fl.Index + 1; j < len(bars); j++ {
+			b := bars[j]
+			if sig.HitSL(b.Low, b.High) {
+				sig.Status = models.StatusSL
+				sig.OutcomePips = -math.Abs(round2(sig.Pips(sig.SL)))
+				sig.ClosedAt = b.Time
+				break
 			}
-			// Simulate strictly SL-first over closed subsequent bars.
-			for j := fl.Index + 1; j < endIdx; j++ {
-				b := bars[j]
-				if sig.HitSL(b.Low, b.High) {
-					sig.Status = models.StatusSL
-					sig.OutcomePips = -math.Abs(round2(sig.Pips(sig.SL)))
-					sig.ClosedAt = b.Time
-					break
-				}
-				tier := sig.ReachedTP(b.Low, b.High)
-				if tier >= 3 {
-					sig.Status = models.StatusClosed
-					sig.OutcomePips = round2(sig.Pips(sig.TP3))
-					sig.ClosedAt = b.Time
-					break
-				} else if tier == 2 {
-					sig.Status = models.StatusTP2
-					sig.OutcomePips = round2(sig.Pips(sig.TP2))
-				} else if tier == 1 && sig.Status == models.StatusOpen {
-					sig.Status = models.StatusTP1
-					sig.OutcomePips = round2(sig.Pips(sig.TP1))
-				}
-			}
-			if !isLatest && sig.IsActive() && k+1 < len(flips) {
-				opp := bars[flips[k+1].Index]
+			tier := sig.ReachedTP(b.Low, b.High)
+			if tier >= 3 {
 				sig.Status = models.StatusClosed
-				sig.OutcomePips = round2(sig.Pips(opp.Close))
-				sig.ClosedAt = opp.Time
+				sig.OutcomePips = round2(sig.Pips(sig.TP3))
+				sig.ClosedAt = b.Time
+				break
+			} else if tier == 2 {
+				sig.Status = models.StatusTP2
+				sig.OutcomePips = round2(sig.Pips(sig.TP2))
+			} else if tier == 1 && sig.Status == models.StatusOpen {
+				sig.Status = models.StatusTP1
+				sig.OutcomePips = round2(sig.Pips(sig.TP1))
 			}
-			if err := e.store.InsertSignal(ctx, sig); err != nil {
-				slog.Warn("seed trend signal failed", "signal", sig.ID, "error", err)
-			}
-			if isLatest && sig.IsActive() && e.tracker != nil {
-				e.tracker.Add(sig)
-			}
+		}
+		if err := e.store.InsertSignal(ctx, sig); err != nil {
+			slog.Warn("seed trend signal failed", "signal", sig.ID, "error", err)
+		}
+		if sig.IsActive() && e.tracker != nil {
+			e.tracker.Add(sig)
 		}
 	}
 }
@@ -972,6 +961,10 @@ func (e *Engine) handleResult(ctx context.Context, c models.Candle, r analysisRe
 		}
 		if len(reasons) == 0 {
 			s.SignalLevel = signalLvl
+			// Use deterministic IDs for live AI signals so catch-up/retries never duplicate rows.
+			if s.ID == "" || (!strings.HasPrefix(s.ID, "trend-") && !strings.HasPrefix(s.ID, "bt-")) {
+				s.ID = fmt.Sprintf("%s-%s-%s-%d-%s", strings.ToLower(signalLvl), s.Symbol, s.Timeframe, s.Time, s.Direction)
+			}
 			e.trackRecommendation(c, r, &s, nil)
 			return e.publishSignal(ctx, s)
 		}
@@ -1329,9 +1322,11 @@ func (r analysisResponse) BreakdownConfluence() float64 {
 func sessionForTime(unixSec int64) string {
 	hour := time.Unix(unixSec, 0).UTC().Hour()
 	switch {
+	case hour >= 12 && hour < 16:
+		return "LONDON_NY_OVERLAP"
 	case hour >= 7 && hour < 12:
 		return "LONDON"
-	case hour >= 12 && hour < 20:
+	case hour >= 16 && hour < 21:
 		return "NEW_YORK"
 	default:
 		return "ASIA"

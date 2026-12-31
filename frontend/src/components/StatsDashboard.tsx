@@ -3,11 +3,31 @@ import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import { Activity, RefreshCw, Target, TrendingDown, TrendingUp } from 'lucide-react';
-import { TIMEFRAMES, type BacktestReport, type Timeframe, type TrendBacktestRow } from '@/types';
-import { getStats, postBacktest, postTrendBacktest } from '@/lib/api';
+import { TIMEFRAMES, STATUS_LABEL, STATUS_TONE, type BacktestReport, type Signal, type Timeframe, type TrendBacktestRow } from '@/types';
+import { getSignals, getStats, postBacktest, postTrendBacktest } from '@/lib/api';
 import { conceptLabel } from '@/types';
-import { formatDateTime, formatPips } from '@/lib/format';
+import { formatDateTime, formatPips, formatPrice } from '@/lib/format';
 import { useStore } from '@/store/useStore';
+
+const SPREAD_STORAGE_KEY = 'aurum:brokerCost';
+
+function loadSavedBrokerCost(): { spreadPips: number; slippagePips: number } {
+  try {
+    const raw = localStorage.getItem(SPREAD_STORAGE_KEY);
+    if (!raw) return { spreadPips: 30, slippagePips: 5 };
+    const parsed = JSON.parse(raw) as Partial<{ spreadPips: number; slippagePips: number }>;
+    const spreadPips = Number.isFinite(parsed.spreadPips) ? Math.max(0, Math.min(200, Number(parsed.spreadPips))) : 30;
+    const slippagePips = Number.isFinite(parsed.slippagePips) ? Math.max(0, Math.min(100, Number(parsed.slippagePips))) : 5;
+    return { spreadPips, slippagePips };
+  } catch {
+    return { spreadPips: 30, slippagePips: 5 };
+  }
+}
+
+function formatPF(value: number): string {
+  if (!Number.isFinite(value) || value >= 99.9) return '∞';
+  return value.toFixed(2);
+}
 
 const GRID = 'rgba(148,163,184,0.10)';
 const AXIS = '#7c879d';
@@ -35,14 +55,24 @@ function Kpi({ label, value, hint, tone }: { label: string; value: string; hint?
   );
 }
 
-function BacktestPanel() {
+function BacktestPanel({
+  spreadPips,
+  slippagePips,
+  onSpreadChange,
+  onSlippageChange,
+  onPersisted,
+}: {
+  spreadPips: number;
+  slippagePips: number;
+  onSpreadChange: (v: number) => void;
+  onSlippageChange: (v: number) => void;
+  onPersisted: () => void;
+}) {
   const settings = useStore((state) => state.settings);
   const pushToast = useStore((state) => state.pushToast);
   const [days, setDays] = useState(30);
   const [timeframe, setTimeframe] = useState<Timeframe>(settings.timeframes.includes('M15') ? 'M15' : settings.timeframes[0] ?? 'M15');
   const [balance, setBalance] = useState(10000);
-  const [spreadPips, setSpreadPips] = useState(30);
-  const [slippagePips, setSlippagePips] = useState(5);
   const [report, setReport] = useState<BacktestReport | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -93,12 +123,12 @@ function BacktestPanel() {
         <div className="mt-2 grid grid-cols-2 gap-2">
           <label className="text-[10px] uppercase tracking-wider text-muted">
             Spread (pips)
-            <input type="number" min={0} max={200} step={1} value={spreadPips} onChange={(e) => setSpreadPips(Number(e.target.value))}
+            <input type="number" min={0} max={200} step={1} value={spreadPips} onChange={(e) => onSpreadChange(Number(e.target.value))}
               className="mt-1 w-full rounded-md border border-line bg-elevated px-2 py-1.5 font-mono text-xs text-fg outline-none focus:border-gold/60" />
           </label>
           <label className="text-[10px] uppercase tracking-wider text-muted">
             Slippage (pips)
-            <input type="number" min={0} max={100} step={1} value={slippagePips} onChange={(e) => setSlippagePips(Number(e.target.value))}
+            <input type="number" min={0} max={100} step={1} value={slippagePips} onChange={(e) => onSlippageChange(Number(e.target.value))}
               className="mt-1 w-full rounded-md border border-line bg-elevated px-2 py-1.5 font-mono text-xs text-fg outline-none focus:border-gold/60" />
           </label>
         </div>
@@ -138,30 +168,50 @@ function BacktestPanel() {
         )}
       </div>
 
-      <TrendBacktestPanel />
+      <TrendBacktestPanel
+        spreadPips={spreadPips}
+        slippagePips={slippagePips}
+        onSpreadChange={onSpreadChange}
+        onSlippageChange={onSlippageChange}
+        onPersisted={onPersisted}
+      />
     </section>
   );
 }
 
-function TrendBacktestPanel() {
+function TrendBacktestPanel({
+  spreadPips,
+  slippagePips,
+  onSpreadChange,
+  onSlippageChange,
+  onPersisted,
+}: {
+  spreadPips: number;
+  slippagePips: number;
+  onSpreadChange: (v: number) => void;
+  onSlippageChange: (v: number) => void;
+  onPersisted: () => void;
+}) {
   const [rows, setRows] = useState<TrendBacktestRow[]>([]);
+  const [persistedCount, setPersistedCount] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [spreadPips, setSpreadPips] = useState(25);
-  const [slippagePips, setSlippagePips] = useState(5);
 
   const runTrend = async () => {
     setBusy(true);
     setError('');
+    setPersistedCount(null);
     try {
       const res = await postTrendBacktest({
         days: 183,
         spreadPips,
         slippagePips,
-        timeframes: ['M5', 'M15', 'M30', 'H1', 'H4', 'D1'],
+        timeframes: ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1'],
         persist: true,
       });
       setRows(res.results ?? []);
+      setPersistedCount(res.persistedSignals ?? null);
+      onPersisted();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Trend backtest unavailable');
     } finally {
@@ -192,15 +242,20 @@ function TrendBacktestPanel() {
       <div className="mt-2 grid grid-cols-2 gap-2">
         <label className="text-[10px] uppercase tracking-wider text-muted">
           Spread (pips)
-          <input type="number" min={0} max={200} step={1} value={spreadPips} onChange={(e) => setSpreadPips(Number(e.target.value))}
+          <input type="number" min={0} max={200} step={1} value={spreadPips} onChange={(e) => onSpreadChange(Number(e.target.value))}
             className="mt-1 w-full rounded-md border border-line bg-elevated px-2 py-1 font-mono text-xs text-fg outline-none focus:border-gold/60" />
         </label>
         <label className="text-[10px] uppercase tracking-wider text-muted">
           Slippage (pips)
-          <input type="number" min={0} max={100} step={1} value={slippagePips} onChange={(e) => setSlippagePips(Number(e.target.value))}
+          <input type="number" min={0} max={100} step={1} value={slippagePips} onChange={(e) => onSlippageChange(Number(e.target.value))}
             className="mt-1 w-full rounded-md border border-line bg-elevated px-2 py-1 font-mono text-xs text-fg outline-none focus:border-gold/60" />
         </label>
       </div>
+      {persistedCount !== null && (
+        <p className="mt-2 font-mono text-[10px] text-info">
+          Saved {persistedCount} backtest signals separately (mode=backtest).
+        </p>
+      )}
       {error && <p className="mt-2 text-[11px] text-bear">{error}</p>}
       {rows.length > 0 && (
         <div className="mt-3 overflow-x-auto">
@@ -241,22 +296,54 @@ export function StatsDashboard() {
   const setStats = useStore((state) => state.setStats);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [filterMode, setFilterMode] = useState<'live' | 'backtest' | 'all'>('all');
+  const [filterMode, setFilterMode] = useState<'live' | 'backtest' | 'all'>('live');
   const [filterLevel, setFilterLevel] = useState<string>('ALL');
   const [filterTf, setFilterTf] = useState<string>('ALL');
-  const [costPips, setCostPips] = useState<number>(35);
+  const [brokerCost, setBrokerCost] = useState(() => loadSavedBrokerCost());
+  const [historyRows, setHistoryRows] = useState<Signal[]>([]);
+  const costPips = Math.max(0, brokerCost.spreadPips + brokerCost.slippagePips);
+
+  const updateSpread = useCallback((v: number) => {
+    const spreadPips = Number.isFinite(v) ? Math.max(0, Math.min(200, v)) : 0;
+    setBrokerCost((prev) => {
+      const next = { ...prev, spreadPips };
+      try { localStorage.setItem(SPREAD_STORAGE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+
+  const updateSlippage = useCallback((v: number) => {
+    const slippagePips = Number.isFinite(v) ? Math.max(0, Math.min(100, v)) : 0;
+    setBrokerCost((prev) => {
+      const next = { ...prev, slippagePips };
+      try { localStorage.setItem(SPREAD_STORAGE_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
 
   const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     setError('');
     try {
-      setStats(await getStats({
-        signal,
-        mode: filterMode,
-        level: filterLevel === 'ALL' ? undefined : filterLevel,
-        timeframe: filterTf === 'ALL' ? undefined : filterTf,
-        costPips,
-      }));
+      const [statsRes, sigsRes] = await Promise.all([
+        getStats({
+          signal,
+          mode: filterMode,
+          level: filterLevel === 'ALL' ? undefined : filterLevel,
+          timeframe: filterTf === 'ALL' ? undefined : filterTf,
+          costPips,
+        }),
+        getSignals({
+          signal,
+          limit: 200,
+          mode: filterMode,
+          level: filterLevel === 'ALL' ? undefined : filterLevel,
+          timeframe: filterTf === 'ALL' ? undefined : (filterTf as Timeframe),
+        }),
+      ]);
+      if (signal?.aborted) return;
+      setStats(statsRes);
+      setHistoryRows(sigsRes);
     } catch (err) {
       if (signal?.aborted) return;
       setError(err instanceof Error ? err.message : 'Unable to load performance statistics.');
@@ -291,7 +378,9 @@ export function StatsDashboard() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg font-semibold text-fg">Performance</h1>
-          <p className="text-xs text-muted">Signal outcomes, risk and concept-level edge (1 pip = $0.01 XAUUSD).</p>
+          <p className="text-xs text-muted">
+            1 pip = $0.01 XAUUSD · Current cost: {costPips.toFixed(0)}p (${(costPips * 0.01).toFixed(2)}/oz, ${costPips.toFixed(0)}/std lot)
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <select value={filterLevel} onChange={(e) => setFilterLevel(e.target.value)} aria-label="Filter metrics by type"
@@ -311,10 +400,15 @@ export function StatsDashboard() {
             <option value="ALL">All TFs</option>
             {TIMEFRAMES.map((tf) => <option key={tf} value={tf}>{tf}</option>)}
           </select>
-          <label className="inline-flex items-center gap-1 rounded-md border border-line bg-elevated px-2 py-1 font-mono text-[11px] text-muted">
-            Cost (p)
-            <input type="number" min={0} max={200} step={1} value={costPips} onChange={(e) => setCostPips(Number(e.target.value))}
-              className="w-12 bg-transparent font-mono text-fg outline-none" aria-label="Broker spread and slippage pips" />
+          <label className="inline-flex items-center gap-1 rounded-md border border-line bg-elevated px-2 py-1 font-mono text-[11px] text-muted" title="Your broker spread in pips ($0.01 each)">
+            Spread (p)
+            <input type="number" min={0} max={200} step={1} value={brokerCost.spreadPips} onChange={(e) => updateSpread(Number(e.target.value))}
+              className="w-12 bg-transparent font-mono text-fg outline-none" aria-label="Broker spread pips" />
+          </label>
+          <label className="inline-flex items-center gap-1 rounded-md border border-line bg-elevated px-2 py-1 font-mono text-[11px] text-muted" title="Estimated slippage in pips ($0.01 each)">
+            Slip (p)
+            <input type="number" min={0} max={100} step={1} value={brokerCost.slippagePips} onChange={(e) => updateSlippage(Number(e.target.value))}
+              className="w-10 bg-transparent font-mono text-fg outline-none" aria-label="Estimated slippage pips" />
           </label>
           <button type="button" onClick={() => void load()} disabled={loading}
             className="inline-flex items-center gap-2 rounded-lg border border-line bg-elevated px-3 py-1.5 text-xs font-semibold text-fg transition-colors hover:border-gold/40 disabled:opacity-50">
@@ -326,7 +420,7 @@ export function StatsDashboard() {
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
         <Kpi label="Win rate" value={`${stats.winRate.toFixed(1)}%`} hint={`${stats.wins}W / ${stats.losses}L`} tone="bull" />
-        <Kpi label="Profit factor" value={stats.profitFactor.toFixed(2)} hint="Incl. spread & slippage" tone="gold" />
+        <Kpi label="Profit factor" value={formatPF(stats.profitFactor)} hint="Incl. spread & slippage" tone="gold" />
         <Kpi label="Avg R:R" value={`${stats.avgRR.toFixed(2)}R`} hint="Across closed signals" tone="info" />
         <Kpi label="Max drawdown" value={`${stats.maxDrawdownPips.toFixed(1)}p`} hint="Peak-to-trough (pips)" tone="bear" />
         <Kpi label="Net pips" value={formatPips(stats.totalPips)} hint={`${stats.totalSignals} signals (-${stats.spreadSlippagePips}p cost/trade)`} tone="gold" />
@@ -355,7 +449,7 @@ export function StatsDashboard() {
                   </div>
                   <div>
                     <span className="block text-[9px] uppercase text-muted">Profit factor</span>
-                    <span className="font-bold text-gold">{d.profitFactor.toFixed(2)}</span>
+                    <span className="font-bold text-gold">{formatPF(d.profitFactor)}</span>
                   </div>
                   <div>
                     <span className="block text-[9px] uppercase text-muted">Max DD</span>
@@ -477,8 +571,77 @@ export function StatsDashboard() {
             </table>
           </div>
         </section>
-        <BacktestPanel />
+        <BacktestPanel
+          spreadPips={brokerCost.spreadPips}
+          slippagePips={brokerCost.slippagePips}
+          onSpreadChange={updateSpread}
+          onSlippageChange={updateSlippage}
+          onPersisted={() => {
+            setFilterMode('backtest');
+            void load();
+          }}
+        />
       </div>
+
+      <section className="panel overflow-hidden">
+        <header className="flex items-center justify-between border-b border-line px-3 py-2.5 sm:px-4">
+          <h2 className="text-sm font-semibold text-fg">
+            Trade history ({historyRows.length} shown · {filterMode})
+          </h2>
+          <span className="font-mono text-[10px] text-muted">Net pips after {costPips.toFixed(0)}p cost · UTC</span>
+        </header>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[780px] text-left font-mono text-[11px]">
+            <thead className="bg-elevated/60 text-[10px] uppercase tracking-wider text-muted">
+              <tr>
+                <th className="px-3 py-2">Time (UTC)</th>
+                <th className="px-2 py-2">TF</th>
+                <th className="px-2 py-2">Dir</th>
+                <th className="px-2 py-2">Type</th>
+                <th className="px-2 py-2">Mode</th>
+                <th className="px-2 py-2 text-right">Entry</th>
+                <th className="px-2 py-2 text-right">SL</th>
+                <th className="px-2 py-2 text-right">TP1</th>
+                <th className="px-2 py-2 text-right">TP2</th>
+                <th className="px-2 py-2">Status</th>
+                <th className="px-3 py-2 text-right">Net pips</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line/60">
+              {historyRows.slice(0, 100).map((s) => {
+                const active = ['PENDING', 'OPEN', 'TP1', 'TP2', 'TP3'].includes(s.status);
+                const netPips = !active && s.status !== 'EXPIRED' && s.status !== 'REJECTED'
+                  ? s.outcomePips - costPips
+                  : s.outcomePips;
+                return (
+                  <tr key={s.id}>
+                    <td className="px-3 py-1.5 text-muted">{formatDateTime(s.time)}</td>
+                    <td className="px-2 py-1.5 text-fg">{s.timeframe}</td>
+                    <td className={`px-2 py-1.5 font-bold ${s.direction === 'BUY' ? 'text-bull' : 'text-bear'}`}>{s.direction}</td>
+                    <td className="px-2 py-1.5 text-fg">{s.signalLevel || '—'}</td>
+                    <td className="px-2 py-1.5 text-muted">{s.isBacktest ? 'backtest' : 'live'}</td>
+                    <td className="px-2 py-1.5 text-right text-fg">{formatPrice(s.entry)}</td>
+                    <td className="px-2 py-1.5 text-right text-bear">{formatPrice(s.sl)}</td>
+                    <td className="px-2 py-1.5 text-right text-bull">{formatPrice(s.tp1)}</td>
+                    <td className="px-2 py-1.5 text-right text-bull">{formatPrice(s.tp2)}</td>
+                    <td className="px-2 py-1.5">
+                      <span className={`rounded-full border px-1.5 py-0.5 text-[9px] font-semibold ${STATUS_TONE[s.status]?.chip ?? 'border-line text-muted'}`}>
+                        {STATUS_LABEL[s.status]}
+                      </span>
+                    </td>
+                    <td className={`px-3 py-1.5 text-right font-semibold ${active ? 'text-muted' : netPips >= 0 ? 'text-bull' : 'text-bear'}`}>
+                      {active ? '—' : `${formatPips(netPips)}p`}
+                    </td>
+                  </tr>
+                );
+              })}
+              {!historyRows.length && (
+                <tr><td colSpan={11} className="px-3 py-6 text-center text-muted">No signals match the active filters.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
     </div>
   );
 }

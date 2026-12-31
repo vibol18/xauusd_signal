@@ -143,16 +143,22 @@ function DetailContent({ signal, onClose }: { signal: Signal; onClose: () => voi
                   </li>
                 )) : <li className="text-xs text-muted">No reasons supplied.</li>}
               </ul>
-              <div className="mt-3 grid grid-cols-2 gap-3">
-                <div>
-                  <p className="text-[10px] uppercase tracking-widest text-muted">Confidence</p>
-                  <p className="font-mono text-lg font-bold" style={{ color: confidenceColor(signal.confidence) }}>{formatConfidence(signal.confidence)}</p>
+              {signal.signalLevel !== 'TREND' && signal.confidence > 0 ? (
+                <div className="mt-3 grid grid-cols-2 gap-3">
+                  <div>
+                    <p className="text-[10px] uppercase tracking-widest text-muted">Confidence</p>
+                    <p className="font-mono text-lg font-bold" style={{ color: confidenceColor(signal.confidence) }}>{formatConfidence(signal.confidence)}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase tracking-widest text-muted">Confluence</p>
+                    <p className="font-mono text-lg font-bold" style={{ color: confidenceColor(signal.confluence) }}>{formatConfidence(signal.confluence)}</p>
+                  </div>
                 </div>
-                <div>
-                  <p className="text-[10px] uppercase tracking-widest text-muted">Confluence</p>
-                  <p className="font-mono text-lg font-bold" style={{ color: confidenceColor(signal.confluence) }}>{formatConfidence(signal.confluence)}</p>
-                </div>
-              </div>
+              ) : (
+                <p className="mt-3 font-mono text-[11px] text-muted">
+                  Rule-based signal (Trail 10, 3.0) · no ML confidence score.
+                </p>
+              )}
             </div>
 
             <div>

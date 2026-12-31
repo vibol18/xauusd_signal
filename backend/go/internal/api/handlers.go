@@ -149,14 +149,10 @@ func mlFromBreakdown(breakdown []models.ConceptScore, fallbackConf, confluence f
 			}
 		}
 	}
-	if confluence > 0 {
-		return fallbackConf, 0, math.Max(0, 100-fallbackConf)
+	if confluence > 0 || confluence < 0 {
+		return 0, 0, math.Max(0, 100-fallbackConf)
 	}
-	if confluence < 0 {
-		return 0, fallbackConf, math.Max(0, 100-fallbackConf)
-	}
-	half := fallbackConf / 2
-	return half, half, math.Max(0, 100-fallbackConf)
+	return 0, 0, math.Max(0, 100-fallbackConf)
 }
 
 func (s *server) attachScanStatus(rec engine.Recommendation, tf string) engine.Recommendation {
@@ -190,9 +186,9 @@ func (s *server) fallbackRecommendation(c *gin.Context, tf string) (engine.Recom
 		bestNT = &items[0]
 	}
 	var bestSig *models.Signal
-	if sigs, err := s.deps.DB.ListSignalsFiltered(ctx, 10, "", tf); err == nil {
+	if sigs, err := s.deps.DB.QuerySignals(ctx, db.SignalQuery{Limit: 10, Timeframe: tf, Mode: "live"}); err == nil {
 		for i := range sigs {
-			if sigs[i].Status != models.StatusRejected {
+			if sigs[i].Status != models.StatusRejected && !strings.EqualFold(sigs[i].SignalLevel, models.LevelTrend) {
 				bestSig = &sigs[i]
 				break
 			}

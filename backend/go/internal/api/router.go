@@ -232,7 +232,7 @@ func (s *server) health(c *gin.Context) {
 			engineStatus = "running"
 		}
 		if !snap.LastRun.IsZero() {
-			engineLastRun = snap.LastRun.Format("15:04")
+			engineLastRun = snap.LastRun.UTC().Format("15:04") + " UTC"
 		}
 		engineBuyScore = int(snap.BuyScore)
 		engineSellScore = int(snap.SellScore)
@@ -251,6 +251,7 @@ func (s *server) health(c *gin.Context) {
 		"checks":           checks,
 		"service":          "go-backend",
 		"provider":         providerName,
+		"dataSource":       "bitfinex:tXAUT:USD",
 		"providerStatus":   marketData.State,
 		"lastTickTime":     marketData.UpdatedAt,
 		"lastPrice":        marketData.Price,

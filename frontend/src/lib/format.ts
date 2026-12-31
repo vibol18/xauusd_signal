@@ -1,4 +1,4 @@
-import { formatDistanceToNowStrict } from 'date-fns';
+import { formatDistanceStrict } from 'date-fns';
 import type { Direction, Signal } from '@/types';
 
 const PRICE_DIGITS = 2;
@@ -69,9 +69,13 @@ export function formatRRPair(entry: number, sl: number, tp1: number, tp2: number
   };
 }
 
-export function formatRelative(seconds: number): string {
+export function formatRelative(seconds: number, nowSeconds?: number): string {
   if (!seconds) return '—';
-  return formatDistanceToNowStrict(new Date(seconds * 1000), { addSuffix: true });
+  const ref = nowSeconds && nowSeconds > 0 ? nowSeconds : Math.floor(Date.now() / 1000);
+  const delta = ref - seconds;
+  if (delta >= -60 && delta < 5) return 'just now';
+  if (delta < -60) return formatDistanceStrict(new Date(seconds * 1000), new Date(ref * 1000), { addSuffix: true });
+  return formatDistanceStrict(new Date(seconds * 1000), new Date(ref * 1000), { addSuffix: true });
 }
 
 export function formatConfidence(value: number): string {
@@ -113,13 +117,17 @@ export function scoreColor(score: number): string {
 /** Canonical alert body: every field comes straight from the Signal contract. */
 export function alertMessage(signal: Signal): string {
   const tone = signalTone(signal.direction);
+  const typeLabel = signal.signalLevel === 'TREND' ? 'TREND · Trail (10, 3.0)' : (signal.signalLevel || 'STRONG');
   const lines = [
-    `${tone.arrow} XAUUSD ${tone.label} · ${signal.timeframe} · ${formatTime(signal.time)}`,
+    `${tone.arrow} XAUUSD ${tone.label} · ${signal.timeframe} · ${typeLabel} · ${formatTime(signal.time)}`,
     `Entry ${formatPrice(signal.entry)}  |  SL ${formatPrice(signal.sl)}`,
     `TP1 ${formatPrice(signal.tp1)}  ·  TP2 ${formatPrice(signal.tp2)}  ·  TP3 ${formatPrice(signal.tp3)}`,
-    `Confidence ${formatConfidence(signal.confidence)}  ·  Confluence ${formatConfidence(signal.confluence)}  ·  R:R ${formatRr(signal.rr)}`,
-    `Session ${signal.session}  ·  Model ${signal.ml.modelVersion}`,
   ];
+  if (signal.signalLevel !== 'TREND' && signal.confidence > 0) {
+    lines.push(`Confidence ${formatConfidence(signal.confidence)}  ·  Confluence ${formatConfidence(signal.confluence)}  ·  R:R ${formatRr(signal.rr)}`);
+  } else {
+    lines.push(`R:R ${formatRr(signal.rr)}  ·  Session ${signal.session.replace(/_/g, ' ')}`);
+  }
   return lines.join('\n');
 }
 

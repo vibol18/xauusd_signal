@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -13,36 +14,40 @@ import (
 	"github.com/xau-signals/go-backend/internal/models"
 )
 
-// Public is a keyless, real-market feed. Live two-sided quotes come from
-// Swissquote's public XAU/USD BBO feed (spot gold). Historical OHLC comes from
-// Kraken's public PAXG/USD series (a gold-backed token that tracks spot gold).
+// Public is a keyless, real-market feed using a SINGLE source (Bitfinex tXAUT:USD)
+// for live quotes, historical OHLC candles, scanner inputs, and the 6-month backtest.
+// Using one source eliminates cross-venue basis jumps between backfill and live ticks.
 // No credentials and no synthetic data are involved.
 const (
-	swissquoteURL = "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD"
-	krakenOHLCURL = "https://api.kraken.com/0/public/OHLC"
-	krakenPair    = "PAXGUSD"
+	bitfinexTickerURL  = "https://api-pub.bitfinex.com/v2/ticker/tXAUT:USD"
+	bitfinexCandlesURL = "https://api-pub.bitfinex.com/v2/candles/trade:%s:tXAUT:USD/hist"
 )
 
 type Public struct {
-	creds    Credentials
-	symbol   string
-	client   *http.Client
-	interval time.Duration
-	ticks    chan models.Tick
-	ctx      context.Context
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
+	creds     Credentials
+	symbol    string
+	client    *http.Client
+	interval  time.Duration
+	ticks     chan models.Tick
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
 	startOnce sync.Once
 	closeOnce sync.Once
 }
 
 func newPublic(c Credentials) *Public {
 	ctx, cancel := context.WithCancel(context.Background())
+	interval := pollInterval(c.FeedPollIntervalMS, 2000)
+	if interval < 2000*time.Millisecond {
+		// Respect Bitfinex public API rate limits (~90 req/min).
+		interval = 2000 * time.Millisecond
+	}
 	return &Public{
 		creds:    c,
 		symbol:   c.Symbol,
 		client:   &http.Client{Timeout: 10 * time.Second},
-		interval: pollInterval(c.FeedPollIntervalMS, 1000),
+		interval: interval,
 		ticks:    make(chan models.Tick, 256),
 		ctx:      ctx,
 		cancel:   cancel,
@@ -58,7 +63,7 @@ func (p *Public) Connect(ctx context.Context) error {
 	p.startOnce.Do(func() {
 		p.wg.Add(1)
 		go p.loop()
-		slog.Info("public feed connected", "live", "swissquote", "history", "kraken:"+krakenPair)
+		slog.Info("public feed connected", "live", "bitfinex:tXAUT:USD", "history", "bitfinex:tXAUT:USD")
 	})
 	return nil
 }
@@ -108,183 +113,219 @@ func (p *Public) loop() {
 	}
 }
 
-type swissquoteRow struct {
-	SpreadProfilePrices []struct {
-		SpreadProfile string  `json:"spreadProfile"`
-		Bid           float64 `json:"bid"`
-		Ask           float64 `json:"ask"`
-	} `json:"spreadProfilePrices"`
-	TS int64 `json:"ts"`
-}
-
+// fetchTick reads Bitfinex tXAUT:USD ticker:
+// [BID, BID_SIZE, ASK, ASK_SIZE, DAILY_CHANGE, DAILY_CHANGE_REL, LAST_PRICE, VOLUME, HIGH, LOW]
+// Tick timestamp uses the HTTP Date response header so timestamps stay true UTC
+// even if the host PC clock is skewed.
 func (p *Public) fetchTick(ctx context.Context) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, swissquoteURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, bitfinexTickerURL, nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
-	var rows []swissquoteRow
-	if err := doJSON(ctx, req, &rows); err != nil {
+	req.Header.Set("User-Agent", "GoldSignal/1.0")
+	resp, err := p.client.Do(req)
+	if err != nil {
 		return err
 	}
-	for _, row := range rows {
-		var bid, ask float64
-		for _, quote := range row.SpreadProfilePrices {
-			if strings.EqualFold(quote.SpreadProfile, "prime") {
-				bid, ask = quote.Bid, quote.Ask
-				break
-			}
-			if bid == 0 && quote.Bid > 0 {
-				bid, ask = quote.Bid, quote.Ask
-			}
-		}
-		if bid <= 0 || ask <= bid {
-			continue
-		}
-		ts := row.TS
-		if ts <= 0 {
-			ts = time.Now().UnixMilli()
-		}
-		tick := models.Tick{
-			Symbol: strings.ToUpper(strings.TrimSpace(p.symbol)),
-			Time:   ts / 1000,
-			Bid:    bid,
-			Ask:    ask,
-			Volume: 1,
-		}
-		if tick.Symbol == "" {
-			tick.Symbol = defaultSymbol
-		}
-		select {
-		case p.ticks <- tick:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return fmt.Errorf("public: bitfinex rate limited (HTTP 429)")
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("public: bitfinex HTTP %s", resp.Status)
+	}
+	var row []float64
+	if err := json.NewDecoder(resp.Body).Decode(&row); err != nil {
+		return err
+	}
+	if len(row) < 8 {
+		return fmt.Errorf("public: unexpected bitfinex ticker payload len=%d", len(row))
+	}
+	bid, ask, last := row[0], row[2], row[6]
+	if bid <= 0 || ask <= 0 || ask < bid {
+		if last > 0 {
+			bid, ask = last, last
+		} else {
+			return fmt.Errorf("public: no usable tXAUT:USD quote returned")
 		}
 	}
-	return fmt.Errorf("public: no usable XAU/USD quote returned")
+	ts := time.Now().UTC().Unix()
+	if dateHdr := strings.TrimSpace(resp.Header.Get("Date")); dateHdr != "" {
+		if parsed, parseErr := http.ParseTime(dateHdr); parseErr == nil && !parsed.IsZero() {
+			ts = parsed.UTC().Unix()
+		}
+	}
+	tick := models.Tick{
+		Symbol: strings.ToUpper(strings.TrimSpace(p.symbol)),
+		Time:   ts,
+		Bid:    bid,
+		Ask:    ask,
+		Volume: row[7],
+	}
+	if tick.Symbol == "" {
+		tick.Symbol = defaultSymbol
+	}
+	select {
+	case p.ticks <- tick:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
-func krakenInterval(tf string) (int64, error) {
+func bitfinexInterval(tf string) (bfxTF string, stepSec int64, aggregateH4 bool, err error) {
 	switch strings.ToUpper(strings.TrimSpace(tf)) {
 	case models.TFM1:
-		return 1, nil
+		return "1m", 60, false, nil
 	case models.TFM5:
-		return 5, nil
+		return "5m", 300, false, nil
 	case models.TFM15:
-		return 15, nil
+		return "15m", 900, false, nil
 	case models.TFM30:
-		return 30, nil
+		return "30m", 1800, false, nil
 	case models.TFH1:
-		return 60, nil
+		return "1h", 3600, false, nil
 	case models.TFH4:
-		return 240, nil
+		return "1h", 3600, true, nil
 	case models.TFD1:
-		return 1440, nil
+		return "1D", 86400, false, nil
 	default:
-		return 0, fmt.Errorf("public: unsupported timeframe %q", tf)
+		return "", 0, false, fmt.Errorf("public: unsupported timeframe %q", tf)
 	}
 }
 
-// Backfill fetches real OHLC bars from Kraken. Kraken returns at most 720 bars
-// per call, so the request is paged forward until `days` of history (capped at
-// 2000 bars) has been collected or the current time is reached.
+// Backfill fetches real OHLCV candles from Bitfinex tXAUT:USD (the exact same
+// market used for live quotes and the 6-month trend backtest).
 func (p *Public) Backfill(ctx context.Context, symbol, timeframe string, days int) ([]models.Candle, error) {
-	minutes, err := krakenInterval(timeframe)
+	tf := strings.ToUpper(strings.TrimSpace(timeframe))
+	bfxTF, stepSec, aggregateH4, err := bitfinexInterval(tf)
 	if err != nil {
 		return nil, err
 	}
 	if days <= 0 {
 		days = 30
 	}
-	step := minutes * 60
-	want := days * 86400 / int(step)
+	want := days * 86400 / int(stepSec)
+	if aggregateH4 {
+		want = days * 24
+	}
 	if want > 2000 {
 		want = 2000
 	}
-	if want < 1 {
-		want = 1
+	if want < 60 {
+		want = 60
 	}
-	now := time.Now().Unix()
-	since := now - int64(want)*step
-	if since < 0 {
-		since = 0
+	sym := strings.ToUpper(strings.TrimSpace(symbol))
+	if sym == "" {
+		sym = defaultSymbol
 	}
 
-	byTime := make(map[int64]models.Candle)
-	for len(byTime) < want {
-		url := fmt.Sprintf("%s?pair=%s&interval=%d&since=%d", krakenOHLCURL, krakenPair, minutes, since)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-		if err != nil {
-			return nil, err
+	// Fetch most recent bars descending (no 'end' bound so host clock skew never hides recent bars).
+	limit := want
+	if limit > 10000 {
+		limit = 10000
+	}
+	url := fmt.Sprintf(bitfinexCandlesURL, bfxTF) + fmt.Sprintf("?limit=%d&sort=-1", limit)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "GoldSignal/1.0")
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, fmt.Errorf("public: bitfinex rate limited (HTTP 429) for %s", tf)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("public: bitfinex HTTP %s for %s", resp.Status, tf)
+	}
+	serverNow := time.Now().UTC().Unix()
+	if dateHdr := strings.TrimSpace(resp.Header.Get("Date")); dateHdr != "" {
+		if parsed, parseErr := http.ParseTime(dateHdr); parseErr == nil && !parsed.IsZero() {
+			serverNow = parsed.UTC().Unix()
 		}
-		req.Header.Set("Accept", "application/json")
-		var response struct {
-			Error  []any                     `json:"error"`
-			Result map[string]json.RawMessage `json:"result"`
+	}
+	var bars [][]float64
+	if err := json.NewDecoder(resp.Body).Decode(&bars); err != nil {
+		return nil, fmt.Errorf("public: bitfinex decode %s: %w", tf, err)
+	}
+	if len(bars) == 0 {
+		return nil, fmt.Errorf("public: no historical candles returned for %s", tf)
+	}
+
+	byTime := make(map[int64]models.Candle, len(bars))
+	for _, entry := range bars {
+		if len(entry) < 6 {
+			continue
 		}
-		if err := doJSON(ctx, req, &response); err != nil {
-			return nil, err
+		// Bitfinex candle tuple: [MTS, OPEN, CLOSE, HIGH, LOW, VOLUME]
+		t := int64(entry[0]) / 1000
+		open, closeP, high, low, volume := entry[1], entry[2], entry[3], entry[4], entry[5]
+		if closeP <= 0 || high <= 0 || low <= 0 {
+			continue
 		}
-		if len(response.Error) > 0 {
-			return nil, fmt.Errorf("public: kraken: %v", response.Error)
+		// Drop the still-forming bar so backfill only persists closed candles.
+		if t+stepSec > serverNow {
+			continue
 		}
-		raw, ok := response.Result[krakenPair]
-		if !ok {
-			return nil, fmt.Errorf("public: kraken: missing %s OHLC data", krakenPair)
+		byTime[t] = models.Candle{
+			Symbol: sym, Timeframe: tf,
+			Time: t, Open: open, High: high, Low: low, Close: closeP,
+			Volume: volume, Closed: true,
 		}
-		var bars [][]any
-		if err := json.Unmarshal(raw, &bars); err != nil {
-			return nil, fmt.Errorf("public: kraken: invalid %s OHLC data: %w", krakenPair, err)
-		}
-		if len(bars) == 0 {
-			break
-		}
-		next := since
-		for _, bar := range bars {
-			if len(bar) < 6 {
-				continue
-			}
-			ts, ok := asFloat64(bar[0])
-			if !ok {
-				continue
-			}
-			open, okO := asFloat64(bar[1])
-			high, okH := asFloat64(bar[2])
-			low, okL := asFloat64(bar[3])
-			closeP, okC := asFloat64(bar[4])
-			if !okO || !okH || !okL || !okC || closeP <= 0 {
-				continue
-			}
-			volume := 0.0
-			if len(bar) > 7 {
-				volume, _ = asFloat64(bar[7])
-			}
-			t := int64(ts)
-			byTime[t] = models.Candle{
-				Symbol: strings.ToUpper(strings.TrimSpace(symbol)), Timeframe: strings.ToUpper(timeframe),
-				Time: t, Open: open, High: high, Low: low, Close: closeP,
-				Volume: volume, Closed: true,
-			}
-			if t >= next {
-				next = t + step
-			}
-		}
-		if next <= since || next > now {
-			break
-		}
-		since = next
 	}
 	out := make([]models.Candle, 0, len(byTime))
 	for _, c := range byTime {
 		out = append(out, c)
 	}
 	sortCandles(out)
-	if len(out) > want {
-		out = out[len(out)-want:]
+	if aggregateH4 {
+		out = aggregateToH4(out, sym, serverNow)
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("public: no historical candles returned for %s", timeframe)
+		return nil, fmt.Errorf("public: no closed historical candles returned for %s", tf)
 	}
 	return out, nil
+}
+
+func aggregateToH4(h1 []models.Candle, symbol string, serverNow int64) []models.Candle {
+	buckets := make(map[int64]models.Candle)
+	for _, c := range h1 {
+		b := (c.Time / 14400) * 14400
+		existing, ok := buckets[b]
+		if !ok {
+			buckets[b] = models.Candle{
+				Symbol: symbol, Timeframe: models.TFH4,
+				Time: b, Open: c.Open, High: c.High, Low: c.Low, Close: c.Close,
+				Volume: c.Volume, Closed: true,
+			}
+		} else {
+			if c.High > existing.High {
+				existing.High = c.High
+			}
+			if c.Low < existing.Low {
+				existing.Low = c.Low
+			}
+			existing.Close = c.Close
+			existing.Volume += c.Volume
+			buckets[b] = existing
+		}
+	}
+	keys := make([]int64, 0, len(buckets))
+	for k := range buckets {
+		if k+14400 <= serverNow {
+			keys = append(keys, k)
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
+	out := make([]models.Candle, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, buckets[k])
+	}
+	return out
 }

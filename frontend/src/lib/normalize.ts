@@ -77,10 +77,20 @@ function statusOf(value: unknown): SignalStatus {
   return valid.includes(status as SignalStatus) ? (status as SignalStatus) : 'OPEN';
 }
 
-function sessionOf(value: unknown): SessionName {
+function sessionForUnix(unixSec: number): SessionName {
+  if (!unixSec) return 'UNKNOWN';
+  const hour = new Date(unixSec * 1000).getUTCHours();
+  if (hour >= 12 && hour < 16) return 'LONDON_NY_OVERLAP';
+  if (hour >= 7 && hour < 12) return 'LONDON';
+  if (hour >= 16 && hour < 21) return 'NEW_YORK';
+  return 'ASIA';
+}
+
+function sessionOf(value: unknown, unixSec = 0): SessionName {
   const session = str(value).toUpperCase().replace(/[-\s]+/g, '_');
-  const valid: SessionName[] = ['ASIA', 'LONDON', 'NEW_YORK', 'LONDON_NY_OVERLAP', 'UNKNOWN'];
-  return valid.includes(session as SessionName) ? (session as SessionName) : 'UNKNOWN';
+  const valid: SessionName[] = ['ASIA', 'LONDON', 'NEW_YORK', 'LONDON_NY_OVERLAP'];
+  if (valid.includes(session as SessionName)) return session as SessionName;
+  return sessionForUnix(unixSec);
 }
 
 function impactOf(value: unknown): Impact {
@@ -150,7 +160,7 @@ export function normalizeSignal(value: unknown): Signal | null {
     confidence: num(value.confidence),
     confluence: num(value.confluence),
     signalLevel: str(value.signalLevel ?? value.signal_level, ''),
-    session: sessionOf(value.session),
+    session: sessionOf(value.session, time),
     reasons: strings(value.reasons ?? value.why),
     whyNot: strings(value.whyNot ?? value.why_not),
     breakdown: concepts(value.breakdown),

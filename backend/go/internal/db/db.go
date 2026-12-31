@@ -716,11 +716,9 @@ func (d *DB) GetStatsFiltered(ctx context.Context, filter StatsFilter) (models.S
 	switch strings.ToLower(strings.TrimSpace(filter.Mode)) {
 	case "backtest":
 		conds = append(conds, `is_backtest=1`)
-	case "all", "":
-		if strings.EqualFold(filter.Mode, "live") {
-			conds = append(conds, `is_backtest=0`)
-		}
-	case "live":
+	case "all":
+		// Include both live and backtest signals when explicitly requested.
+	default:
 		conds = append(conds, `is_backtest=0`)
 	}
 	if filter.Level != "" {
@@ -734,7 +732,7 @@ func (d *DB) GetStatsFiltered(ctx context.Context, filter StatsFilter) (models.S
 	if len(conds) > 0 {
 		query += ` WHERE ` + strings.Join(conds, ` AND `)
 	}
-	query += ` ORDER BY created_at ASC`
+	query += ` ORDER BY COALESCE(closed_at, created_at) ASC, created_at ASC`
 
 	rows, err := d.Pool.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -758,32 +756,46 @@ func (d *DB) GetStatsFiltered(ctx context.Context, filter StatsFilter) (models.S
 		if err != nil {
 			return stats, err
 		}
+		if s.Status == models.StatusRejected {
+			continue
+		}
 		stats.TotalSignals++
 		if s.IsActive() {
 			stats.OpenSignals++
 			continue
 		}
-		stats.ClosedSignals++
-		pips := s.OutcomePips
-		if s.Status != models.StatusExpired && s.Status != models.StatusRejected {
-			pips -= costPips
+		if s.Status == models.StatusExpired {
+			// Expired signals closed at entry (0 pips) — do not distort win rate or losses.
+			stats.ClosedSignals++
+			pointTime := s.ClosedAt
+			if pointTime <= 0 {
+				pointTime = s.Time
+			}
+			stats.WinLossHistory = append(stats.WinLossHistory, models.WinLossPoint{Time: pointTime, Pips: 0, Result: "EXPIRED"})
+			continue
 		}
+		stats.ClosedSignals++
+		pips := s.OutcomePips - costPips
 		riskPips := math.Abs(s.Entry-s.SL) * models.PipUnitsPerPriceUnit
 		realizedR := s.RR
-		if riskPips > 0 {
+		if riskPips >= 1.0 {
 			realizedR = pips / riskPips
 		}
 		rrSum += realizedR
 		stats.TotalPips += pips
 		equity += pips
-		stats.EquityCurve = append(stats.EquityCurve, models.EquityPoint{Time: s.Time, Equity: equity})
+		pointTime := s.ClosedAt
+		if pointTime <= 0 {
+			pointTime = s.Time
+		}
+		stats.EquityCurve = append(stats.EquityCurve, models.EquityPoint{Time: pointTime, Equity: equity})
 		result := "LOSS"
 		if pips > 0 {
 			result = "WIN"
 		} else if pips == 0 {
 			result = "BREAKEVEN"
 		}
-		stats.WinLossHistory = append(stats.WinLossHistory, models.WinLossPoint{Time: s.Time, Pips: pips, Result: result})
+		stats.WinLossHistory = append(stats.WinLossHistory, models.WinLossPoint{Time: pointTime, Pips: pips, Result: result})
 		if equity > peak {
 			peak = equity
 		}
@@ -835,9 +847,12 @@ func (d *DB) GetStatsFiltered(ctx context.Context, filter StatsFilter) (models.S
 	if err := rows.Err(); err != nil {
 		return stats, err
 	}
-	if closed := stats.ClosedSignals; closed > 0 {
-		stats.WinRate = float64(stats.Wins) / float64(closed) * 100
-		stats.AvgRR = rrSum / float64(closed)
+	decided := stats.Wins + stats.Losses
+	if decided > 0 {
+		stats.WinRate = float64(stats.Wins) / float64(decided) * 100
+		stats.AvgRR = rrSum / float64(decided)
+	}
+	if stats.ClosedSignals > 0 {
 		finalizeBuckets(stats.ByTimeframe)
 		finalizeBuckets(stats.BySession)
 		finalizeBuckets(stats.ByConcept)
@@ -857,7 +872,7 @@ func (d *DB) GetStatsFiltered(ctx context.Context, filter StatsFilter) (models.S
 		if da.grossLoss > 0 {
 			ds.ProfitFactor = da.grossWin / da.grossLoss
 		} else if da.grossWin > 0 {
-			ds.ProfitFactor = da.grossWin
+			ds.ProfitFactor = 99.99
 		}
 		stats.ByDirection[k] = ds
 	}
@@ -866,7 +881,7 @@ func (d *DB) GetStatsFiltered(ctx context.Context, filter StatsFilter) (models.S
 	if grossLoss > 0 {
 		stats.ProfitFactor = grossProfit / grossLoss
 	} else if grossProfit > 0 {
-		stats.ProfitFactor = grossProfit
+		stats.ProfitFactor = 99.99
 	}
 	return stats, nil
 }

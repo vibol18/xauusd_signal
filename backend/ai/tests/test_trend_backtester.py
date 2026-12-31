@@ -70,7 +70,8 @@ def test_single_candle_touching_both_tp_and_sl_counts_sl_first():
         {"time": 1782864000, "high": 3501.0, "low": 3499.0, "close": 3500.0, "closed": True},
         {"time": 1782864900, "high": 3535.0, "low": 3488.0, "close": 3525.0, "closed": True},
     ]
-    status, pips, closed_at = _simulate_single_trade(flip, None, candles)
+    status, pips, closed_at, reason = _simulate_single_trade(flip, None, candles)
     assert status == "SL"
     assert pips < 0
     assert closed_at == 1782864900
+    assert "SL" in reason

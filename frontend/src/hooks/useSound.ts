@@ -16,8 +16,26 @@ export function useSound() {
   const contextRef = useRef<AudioContext | null>(null);
 
   useEffect(() => {
-    const context = contextRef.current;
+    const unlock = () => {
+      const Ctor = getAudioContextConstructor();
+      if (!Ctor) return;
+      try {
+        if (!contextRef.current || contextRef.current.state === 'closed') {
+          contextRef.current = new Ctor();
+        }
+        if (contextRef.current.state === 'suspended') {
+          void contextRef.current.resume();
+        }
+      } catch {
+        /* ignore autoplay errors until next gesture */
+      }
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
     return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+      const context = contextRef.current;
       if (context && context.state !== 'closed') void context.close();
       contextRef.current = null;
     };

@@ -102,7 +102,7 @@ def _simulate_single_trade(
     cur: dict[str, Any],
     next_flip_index: int | None,
     closed_candles: list[dict[str, Any]],
-) -> tuple[str, float, int]:
+) -> tuple[str, float, int, str]:
     """Track SL / TP1 / TP2 / TP3 / opposite-flip exit on subsequent bars (SL checked first!)."""
     sign = 1 if cur["direction"] == "BUY" else -1
     entry = cur["entry"]
@@ -112,7 +112,7 @@ def _simulate_single_trade(
     tp3 = cur["tp3"]
     status = "OPEN"
     exit_price = entry
-    closed_at = 0
+    exit_reason = "Active"
     end_idx = next_flip_index if next_flip_index is not None else len(closed_candles)
 
     for j in range(cur["index"] + 1, end_idx):
@@ -125,20 +125,22 @@ def _simulate_single_trade(
         sl_hit = (low <= sl) if sign > 0 else (high >= sl)
         if sl_hit:
             pips = -abs(entry - sl) / PIP_SIZE
-            return "SL", round(pips, 2), bar_time
+            return "SL", round(pips, 2), bar_time, "SL hit"
 
         tp3_hit = (high >= tp3) if sign > 0 else (low <= tp3)
         tp2_hit = (high >= tp2) if sign > 0 else (low <= tp2)
         tp1_hit = (high >= tp1) if sign > 0 else (low <= tp1)
         if tp3_hit:
             pips = abs(tp3 - entry) / PIP_SIZE
-            return "CLOSED", round(pips, 2), bar_time
+            return "CLOSED", round(pips, 2), bar_time, "TP3 hit"
         if tp2_hit:
             status = "TP2"
             exit_price = tp2
+            exit_reason = "TP2 reached (active)"
         elif tp1_hit and status in ("OPEN", "PENDING"):
             status = "TP1"
             exit_price = tp1
+            exit_reason = "TP1 reached (active)"
 
     if next_flip_index is not None:
         opp_bar = closed_candles[next_flip_index]
@@ -146,10 +148,10 @@ def _simulate_single_trade(
         closed_at = int(opp_bar["time"])
         pips = (exit_price - entry) * sign / PIP_SIZE
         # If SL did not trigger before opposite signal, close by opposite signal.
-        return "CLOSED", round(pips, 2), closed_at
+        return "CLOSED", round(pips, 2), closed_at, "Closed by opposite signal"
 
     pips = (exit_price - entry) * sign / PIP_SIZE if status in ("TP1", "TP2") else 0.0
-    return status, round(pips, 2), 0
+    return status, round(pips, 2), 0, exit_reason
 
 
 def simulate_trend_candles(
@@ -197,7 +199,7 @@ def simulate_trend_candles(
 
     for k, cur in enumerate(flips):
         nxt_idx = flips[k + 1]["index"] if k + 1 < len(flips) else None
-        status, raw_pips, closed_at = _simulate_single_trade(cur, nxt_idx, closed_candles)
+        status, raw_pips, closed_at, exit_reason = _simulate_single_trade(cur, nxt_idx, closed_candles)
         if include_trades:
             recorded_trades.append({
                 "id": f"bt-trend-XAUUSD-{timeframe}-{cur['time']}-{cur['direction']}",
@@ -214,6 +216,7 @@ def simulate_trend_candles(
                 "status": status,
                 "outcomePips": raw_pips,
                 "closedAt": closed_at,
+                "exitReason": exit_reason,
                 "source": source,
             })
 
@@ -329,24 +332,36 @@ def fetch_real_candles_bitfinex(
     days: int = 183,
     max_pages: int = 18,
 ) -> list[dict[str, Any]]:
-    """Fetch real spot-gold (XAUT/USD) OHLCV candles from Bitfinex public API."""
+    """Fetch real spot-gold (XAUT/USD) OHLCV candles from Bitfinex public API.
+
+    Anchors server_now from Bitfinex itself so host PC clock skew never
+    truncates the most recent closed candles.
+    """
     tf = timeframe.upper()
     bfx_tf = BITFINEX_TF.get(tf)
     if not bfx_tf:
         return []
-    now_ms = int(time.time() * 1000)
-    cursor_ms = max(0, now_ms - max(30, int(days)) * 86400 * 1000)
     step_ms = (60 if tf == "H4" else TF_MINUTES[tf]) * 60 * 1000
+    lookback_ms = max(30, int(days)) * 86400 * 1000
     rows_by_ts: dict[int, dict[str, Any]] = {}
 
-    with httpx.Client(timeout=15.0) as client:
+    with httpx.Client(timeout=15.0, headers={"User-Agent": "GoldSignal/1.0"}) as client:
+        url = BITFINEX_URL.format(tf=bfx_tf)
+        latest_resp = client.get(url, params={"limit": 1, "sort": -1})
+        latest_resp.raise_for_status()
+        latest_batch = latest_resp.json()
+        if isinstance(latest_batch, list) and latest_batch and isinstance(latest_batch[0], list):
+            server_now_ms = int(latest_batch[0][0])
+        else:
+            server_now_ms = int(time.time() * 1000)
+
+        cursor_ms = max(0, server_now_ms - lookback_ms)
         for _ in range(max_pages):
-            if cursor_ms >= now_ms - step_ms:
+            if cursor_ms >= server_now_ms:
                 break
-            url = BITFINEX_URL.format(tf=bfx_tf)
             resp = client.get(
                 url,
-                params={"start": cursor_ms, "end": now_ms, "sort": 1, "limit": 10000},
+                params={"start": cursor_ms, "sort": 1, "limit": 10000},
             )
             if resp.status_code != 200:
                 logger.warning("bitfinex fetch HTTP %s for %s", resp.status_code, tf)
@@ -360,6 +375,8 @@ def fetch_real_candles_bitfinex(
                     continue
                 ts_ms = int(entry[0])
                 last_ms = max(last_ms, ts_ms)
+                if ts_ms + step_ms > server_now_ms:
+                    continue
                 rows_by_ts[ts_ms // 1000] = {
                     "time": ts_ms // 1000,
                     "open": float(entry[1]),
@@ -379,6 +396,17 @@ def fetch_real_candles_bitfinex(
     return out
 
 
+def _session_name(unix_sec: int) -> str:
+    hour = datetime.fromtimestamp(int(unix_sec), tz=timezone.utc).hour
+    if 12 <= hour < 16:
+        return "LONDON_NY_OVERLAP"
+    if 7 <= hour < 12:
+        return "LONDON"
+    if 16 <= hour < 21:
+        return "NEW_YORK"
+    return "ASIA"
+
+
 def _persist_backtest_signals(all_trades: list[dict[str, Any]]) -> int:
     """Persist closed/open TREND backtest signals into MariaDB signals (is_backtest=1)."""
     if not all_trades:
@@ -392,7 +420,9 @@ def _persist_backtest_signals(all_trades: list[dict[str, Any]]) -> int:
         "rr, confidence, confluence, signal_level, session, reasons, why_not, breakdown, ml, "
         "status, outcome_pips, is_backtest, closed_at, created_at) "
         "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,1,%s,%s) "
-        "ON DUPLICATE KEY UPDATE status=VALUES(status), outcome_pips=VALUES(outcome_pips), closed_at=VALUES(closed_at)"
+        "ON DUPLICATE KEY UPDATE status=VALUES(status), outcome_pips=VALUES(outcome_pips), "
+        "closed_at=VALUES(closed_at), reasons=VALUES(reasons), session=VALUES(session), "
+        "confidence=VALUES(confidence), confluence=VALUES(confluence)"
     )
     ml_json = json.dumps({"buy": 0, "sell": 0, "noTrade": 0, "modelVersion": "trail-10-3"})
     params: list[tuple[Any, ...]] = []
@@ -403,12 +433,14 @@ def _persist_backtest_signals(all_trades: list[dict[str, Any]]) -> int:
             if t.get("closedAt")
             else None
         )
-        reason_json = json.dumps([f"Stepped ATR Trail (10, 3.0) backtest {t['direction']} ({t.get('source', '')})"])
-        conf_score = 75.0 if t["direction"] == "BUY" else -75.0
+        reason_text = f"Stepped ATR Trail (10, 3.0) backtest {t['direction']} ({t.get('source', '')})"
+        if t.get("exitReason"):
+            reason_text += f" · {t['exitReason']}"
+        reason_json = json.dumps([reason_text])
         params.append((
             t["id"], t["symbol"], t["direction"], t["timeframe"],
             t["entry"], t["sl"], t["tp1"], t["tp2"], t["tp3"], t["rr"],
-            75.0, conf_score, "TREND", "BACKTEST", reason_json, "[]", "[]", ml_json,
+            0.0, 0.0, "TREND", _session_name(int(t["time"])), reason_json, "[]", "[]", ml_json,
             t["status"], t["outcomePips"], closed_dt, created_dt,
         ))
     try:

@@ -124,15 +124,21 @@ export default function App() {
         state.applyCandle(message.data);
         break;
       case 'signal': {
-        const isNew = !state.signals.some((item) => item.id === message.data.id);
-        state.applySignal(message.data);
-        if (isNew && message.data.confidence >= state.prefs.minConfidence && state.prefs.enabledTimeframes.includes(message.data.timeframe)) {
-          playSignalBeep(message.data.direction);
-          notifySignal(message.data);
+        const sig = message.data;
+        const isNew = !state.signals.some((item) => item.id === sig.id);
+        state.applySignal(sig);
+        const isLive = !sig.isBacktest && sig.status !== 'REJECTED';
+        const isTrend = sig.signalLevel === 'TREND';
+        const passesConfidence = isTrend || sig.confidence >= state.prefs.minConfidence;
+        if (isNew && isLive && passesConfidence && state.prefs.enabledTimeframes.includes(sig.timeframe)) {
+          playSignalBeep(sig.direction);
+          notifySignal(sig);
+          const badge = isTrend ? 'TREND' : (sig.signalLevel || 'STRONG');
+          const confPart = !isTrend && sig.confidence > 0 ? ` · ${formatConfidence(sig.confidence)}` : '';
           state.pushToast({
-            title: `${message.data.direction} ${message.data.symbol} · ${message.data.timeframe} · ${formatConfidence(message.data.confidence)}`,
-            body: alertMessage(message.data),
-            tone: message.data.direction === 'BUY' ? 'bull' : 'bear',
+            title: `NEW ${sig.direction} · ${sig.timeframe} (${badge})${confPart}`,
+            body: alertMessage(sig),
+            tone: sig.direction === 'BUY' ? 'bull' : 'bear',
           });
         }
         break;

@@ -76,6 +76,10 @@ func (t *Tracker) ExpireStale(ctx context.Context, now time.Time, maxAge time.Du
 		if !s.IsActive() {
 			continue
 		}
+		// TREND signals stay active until SL, TP3, or an opposite closed-candle flip.
+		if s.SignalLevel == models.LevelTrend {
+			continue
+		}
 		if now.Sub(time.Unix(s.Time, 0)) < maxAge {
 			continue
 		}

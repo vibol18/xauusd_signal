@@ -157,11 +157,12 @@ def labels_from_prices(
         unit = risk[i] if i < len(risk) and risk[i] > 1e-9 else max(c[i] * 0.001, 1e-9)
         target, stop = target_atr * unit, stop_atr * unit
         for j in range(i + 1, min(n, i + 1 + max(1, lookahead))):
-            if h[j] >= c[i] + target:
-                labels[i] = 1
-                break
+            # Conservative dual-touch rule: check stop before target.
             if l[j] <= c[i] - stop:
                 labels[i] = -1
+                break
+            if h[j] >= c[i] + target:
+                labels[i] = 1
                 break
     return labels
 

@@ -37,7 +37,7 @@ export interface Toast {
 }
 
 const DEFAULT_PREFS: AlertPreferences = {
-  enabledTimeframes: ['M5', 'M15', 'H1'],
+  enabledTimeframes: ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1'],
   minConfidence: 70,
   channels: { browserSound: true, webPush: false, telegram: false, discord: false, email: false },
 };
@@ -68,7 +68,7 @@ function loadPrefs(): AlertPreferencesExtended {
     if (typeof parsed !== 'object' || parsed === null) return { ...DEFAULT_PREFS, signalLevels: ['STRONG', 'TREND', 'MEDIUM', 'EARLY'], enabledTimeframesForLevels: defaultMap };
     const value = parsed as Partial<AlertPreferencesExtended>;
     const timeframes = Array.isArray(value.enabledTimeframes)
-      ? value.enabledTimeframes.map((tf) => timeframeOf(tf, 'M15'))
+      ? Array.from(new Set([...value.enabledTimeframes.map((tf) => timeframeOf(tf, 'M15')), 'M1', 'M5'] as Timeframe[]))
       : DEFAULT_PREFS.enabledTimeframes;
     const channels = value.channels ?? DEFAULT_PREFS.channels;
     const signalLevels = value.signalLevels ?? ['STRONG', 'TREND', 'MEDIUM', 'EARLY'];

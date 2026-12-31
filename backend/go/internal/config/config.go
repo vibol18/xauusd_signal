@@ -200,10 +200,10 @@ func Load() (*Config, error) {
 	return c, nil
 }
 
-// defaultAnalysisTimeframes keeps the slower, decision-grade timeframes when
-// they are configured, and otherwise falls back to all configured timeframes.
+// defaultAnalysisTimeframes keeps M1, M5, M15, H1 and H4 active so fast
+// closed-candle signals and higher-timeframe setups are both scanned immediately.
 func defaultAnalysisTimeframes(timeframes []string) []string {
-	preferred := map[string]struct{}{"M15": {}, "H1": {}, "H4": {}}
+	preferred := map[string]struct{}{"M1": {}, "M5": {}, "M15": {}, "H1": {}, "H4": {}}
 	out := make([]string, 0, len(preferred))
 	for _, tf := range timeframes {
 		if _, ok := preferred[tf]; ok {

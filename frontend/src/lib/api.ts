@@ -212,11 +212,12 @@ export async function getCandles(
 }
 
 export async function getSignals(
-  options: { limit?: number; status?: SignalStatus; timeframe?: Timeframe; level?: string; mode?: string; signal?: AbortSignal } = {},
+  options: { limit?: number; status?: SignalStatus; timeframe?: Timeframe; direction?: string; level?: string; mode?: string; signal?: AbortSignal } = {},
 ): Promise<Signal[]> {
   const params = new URLSearchParams({ limit: String(options.limit ?? 500) });
   if (options.status) params.set('status', options.status);
   if (options.timeframe) params.set('timeframe', options.timeframe);
+  if (options.direction) params.set('direction', options.direction);
   if (options.level) params.set('level', options.level);
   if (options.mode) params.set('mode', options.mode);
   const payload = await request<unknown>(`/api/v1/signals?${params.toString()}`, { signal: options.signal });
